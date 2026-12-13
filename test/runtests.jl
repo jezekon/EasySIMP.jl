@@ -27,6 +27,25 @@ end
 # Total force of a global force vector in direction d, summed through the node → dof map
 total_force(f, node_to_dofs, d) = sum(f[dofs[d]] for dofs in values(node_to_dofs))
 
+# Optimization of a beam without its output. The beam has n[1] × n[2] × n[3] cubes with the
+# edge length h and is clamped at x = 0. The nodes of the free end with y <= load_height · h
+# carry the total force as a uniform traction.
+function optimize_beam(n, h, load_height, force; options...)
+    return redirect_stdout(devnull) do
+        grid = generate_grid(Hexahedron, n, Vec((0.0, 0.0, 0.0)), Vec(Float64.(n) .* h))
+        dh, cellvalues = setup_problem(grid)
+        support = select_nodes(grid, x -> x[1] < 1e-3 * h)
+        loaded = select_nodes(
+            grid,
+            x -> x[1] > (n[1] - 1e-3) * h && x[2] < (load_height + 1e-3) * h,
+        )
+        load = SurfaceTractionLoad(dh, grid, loaded, force)
+        ch = create_constraint_handler(dh, support)
+        parameters = OptimizationParameters(; options...)
+        return simp_optimize(grid, dh, cellvalues, [load], [ch], parameters)
+    end
+end
+
 @testset "EasySIMP.jl Tests" begin
     # Cantilever mesh of 01_basic_cantilever.jl: 60 × 20 × 4 mm, 1 mm hexahedra
     grid = generate_grid(Hexahedron, (60, 20, 4), Vec((0.0, 0.0, 0.0)), Vec((60.0, 20.0, 4.0)))
@@ -215,6 +234,48 @@ total_force(f, node_to_dofs, d) = sum(f[dofs[d]] for dofs in values(node_to_dofs
                 maximum(abs.(analytic .- finite_difference)) / maximum(abs.(finite_difference))
             @test rel_error < 1e-6
         end
+    end
+
+    @testset "Optimization in other units" begin
+        # One steel beam of 2.4 × 0.8 × 0.4 mm with the load 1 mN, in N, mm, MPa and in
+        # N, m, Pa. Both runs describe the same problem, so the densities and the number of
+        # iterations are the same, and the energy in N·m is 1e-3 of the energy in N·mm. In
+        # N, m, Pa the volume is 7.7e-10 and the energy 4.5e-12, so a fixed limit such as
+        # 1e-6 in the loop changes the result. The densities agree to about 1e-10, which is
+        # the round-off error. No run gives a warning.
+        for filter_type in (:sensitivity, :density)
+            run_in_units(millimeter, megapascal) = @test_logs(
+                min_level = Base.CoreLogging.Warn,
+                optimize_beam(
+                    (12, 4, 2),
+                    0.2 * millimeter,
+                    1,
+                    [0.0, -1e-3, 0.0];
+                    E0 = 2.1e5 * megapascal,
+                    Emin = 2.1e-4 * megapascal,
+                    volume_fraction = 0.4,
+                    max_iterations = 30,
+                    filter_type = filter_type,
+                )
+            )
+            in_mm = run_in_units(1.0, 1.0)
+            in_m = run_in_units(1e-3, 1e6)
+            @test isapprox(in_mm.volume, 0.4 * 0.768; rtol = 1e-8)
+            @test isapprox(in_m.volume, 0.4 * 0.768e-9; rtol = 1e-8)
+            @test in_m.iterations == in_mm.iterations
+            @test maximum(abs, in_m.densities .- in_mm.densities) < 1e-6
+            @test isapprox(in_m.energy, 1e-3 * in_mm.energy; rtol = 1e-6)
+        end
+
+        # The check of the sensitivities compares only ratios. Small values are correct in
+        # N, m, Pa and give no warning. Zeros and a range above 1e8 give one.
+        small_values = [-1e-20, -3e-20, -2e-20]
+        @test @test_logs(
+            min_level = Base.CoreLogging.Warn,
+            check_sensitivity_health(small_values)
+        )
+        @test !@test_logs((:warn, r"zero"), check_sensitivity_health(zeros(3)))
+        @test !@test_logs((:warn, r"range"), check_sensitivity_health([-1e-20, -1e-20, -1.0]))
     end
 
     @testset "Filter radius from all cells" begin

@@ -53,7 +53,9 @@ function apply_density_filter_cached!(
             end
         end
 
-        filtered_densities[i] = denominator > 1e-12 ? numerator / denominator : densities[i]
+        # The denominator is zero only for the filter radius 0. It has the unit length⁴, so it
+        # must not be compared with a small number.
+        filtered_densities[i] = denominator > 0.0 ? numerator / denominator : densities[i]
     end
 
     return filtered_densities
@@ -101,7 +103,7 @@ function apply_density_filter_chain_rule_cached!(
             end
         end
 
-        if denominator_i > 1e-12
+        if denominator_i > 0.0
             for e in cache.neighbor_lists[i]
                 distance = norm(cell_centers[e] - center_i)
                 weight = max(0.0, filter_radius - distance)

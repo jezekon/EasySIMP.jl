@@ -59,7 +59,7 @@ function apply_sensitivity_filter_cached!(
         # Guard against division by near-zero density — Sigmund (2007), below eq. 16
         rho_safe = max(1e-3, densities[i])
         filtered_sens[i] =
-            denominator > 1e-12 ? numerator / (rho_safe / volumes[i] * denominator) :
+            denominator > 0.0 ? numerator / (rho_safe / volumes[i] * denominator) :
             sensitivities[i]
     end
 

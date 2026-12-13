@@ -20,13 +20,14 @@ many sensitivities are positive (see `calculate_sensitivities!`).
 function check_sensitivity_health(sensitivities::Vector{Float64})
     abs_sens = abs.(sensitivities)
     med = median(abs_sens)
+    largest = maximum(abs_sens)
 
-    if med < eps(Float64)
-        @warn "Sensitivities are effectively zero (median: $med)."
+    if largest == 0.0
+        @warn "All sensitivities are zero."
         return false
     end
 
-    range_ratio = maximum(abs_sens) / max(med, eps(Float64))
+    range_ratio = largest / med
     if range_ratio > 1e8
         @warn "Sensitivity range too large (max/median: $(range_ratio)). Check problem scaling."
         return false
@@ -61,7 +62,8 @@ Update design variables using the Optimality Criteria method.
 Uses Sigmund's OC formula:
 x_new = max(x_min, max(x - move, min(1, min(x + move, x * sqrt(-dc/λ)))))
 
-where λ is found by bisection to satisfy the volume constraint.
+where λ is found by bisection to satisfy the volume constraint. The bisection stops when the
+error of the volume is less than 1e-9 of the total volume.
 """
 function optimality_criteria_update(
     densities::Vector{Float64},
@@ -82,10 +84,20 @@ function optimality_criteria_update(
     target_volume = target_volume_fraction * total_volume
     x_min = 1e-3
 
-    # Bisection algorithm to find Lagrange multiplier
-    λ_low = 1e-9
-    λ_high = 1e9
-    tolerance = 1e-6
+    # Largest ratio -dc/dx / (dV/dx). An element with dV/dx = 0 has no effect on the volume.
+    largest_ratio = 0.0
+    for i = 1:n_elements
+        if volume_sensitivities[i] > 0.0
+            largest_ratio = max(largest_ratio, -sensitivities[i] / volume_sensitivities[i])
+        end
+    end
+
+    # Bisection algorithm to find Lagrange multiplier. The bounds and the tolerance come from
+    # the model, so the result does not depend on its units. At λ_high every element is at its
+    # lower limit. Without a negative sensitivity λ_high is eps(), because λ must not be zero.
+    λ_low = 0.0
+    λ_high = max(largest_ratio / x_min^(1 / damping), eps())
+    tolerance = 1e-9 * total_volume
     max_iter = 200
 
     new_densities = copy(densities)
