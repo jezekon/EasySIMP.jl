@@ -98,7 +98,12 @@ function optimality_criteria_update(
     λ_low = 0.0
     λ_high = max(largest_ratio / x_min^(1 / damping), eps())
     tolerance = 1e-9 * total_volume
-    max_iter = 200
+
+    # Limit of the steps. λ_high grows as 1000^(1 / damping), so a small damping needs more
+    # steps: fewer than 100 for the damping 0.5, about 260 for 0.05 and 400 for 0.03. If the
+    # target volume cannot be reached, λ is halved in every step. After 1000 steps, λ dV/dx
+    # could be zero and the densities NaN, so the limit is not higher.
+    max_iter = 400
 
     new_densities = copy(densities)
     filtered_new_densities = use_density_filter ? zeros(n_elements) : new_densities

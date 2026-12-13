@@ -285,6 +285,28 @@ end
         @test !@test_logs((:warn, r"range"), check_sensitivity_health([-1e-20, -1e-20, -1.0]))
     end
 
+    @testset "Optimality criteria: damping 0.05" begin
+        # The bisection of λ starts at an upper bound that grows as 1000^(1 / damping). With
+        # the damping 0.05 the bound is 1e60 times the largest ratio of the sensitivities. The
+        # bisection then needs about 225 steps in this beam, and 48 steps with the usual
+        # damping 0.5. It ends when the error of the volume is below 1e-9 of the mesh volume,
+        # which is 96. The result therefore has the volume 0.4 · 96, and no iteration gives a
+        # warning.
+        result = @test_logs(
+            min_level = Base.CoreLogging.Warn,
+            optimize_beam(
+                (12, 4, 2),
+                1.0,
+                1,
+                [0.0, -1.0, 0.0];
+                volume_fraction = 0.4,
+                damping = 0.05,
+            )
+        )
+        @test result.converged
+        @test isapprox(result.volume, 0.4 * 96; rtol = 1e-8)
+    end
+
     @testset "Poisson's ratio 0: bar in tension" begin
         # For ν = 0 a bar in tension does not get thinner, so the clamped end does not disturb
         # it: the stress is F/A everywhere and the linear hexahedra contain the solution. The
