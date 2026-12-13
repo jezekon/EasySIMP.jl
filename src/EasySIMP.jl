@@ -59,6 +59,9 @@ export select_nodes,
     select_nodes_by_plane,
     select_nodes_by_circle, select_nodes_by_cylinder, select_nodes_by_arc
 
+# Element selection
+export select_elements
+
 # Optimization
 export OptimizationParameters, simp_optimize
 

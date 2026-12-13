@@ -227,4 +227,250 @@ total_force(f, node_to_dofs, d) = sum(f[dofs[d]] for dofs in values(node_to_dofs
         @test isapprox(estimate_element_size(gripper_grid), 3.9386; atol = 1e-4)
         @test estimate_element_size(gripper_grid) ≈ sum(element_sizes) / length(element_sizes)
     end
+
+    @testset "Selection of elements by their center" begin
+        # 6 × 2 × 2 hexahedra of the size 1 have their centers at x = 0.5, 1.5, ... The
+        # condition x <= 2 selects the first two layers of 4 elements. The numbers grow along x
+        # first, so they are 1, 2, 7, 8, ... The third layer has nodes at x = 2 but its center
+        # at 2.5, so it is not selected. Each hexahedron is split into 6 tetrahedra, and their
+        # centers lie inside of it. The same condition therefore selects all tetrahedra of the
+        # first two of the 6 layers. They are a third of all, and all their nodes have x <= 2.
+        corners = (Vec((0.0, 0.0, 0.0)), Vec((6.0, 2.0, 2.0)))
+        hexahedra = generate_grid(Hexahedron, (6, 2, 2), corners...)
+        @test select_elements(hexahedra, x -> x[1] <= 2.0) == [1, 2, 7, 8, 13, 14, 19, 20]
+        @test select_elements(hexahedra, x -> false) == Int[]
+
+        tetrahedra = generate_grid(Tetrahedron, (6, 2, 2), corners...)
+        selected = select_elements(tetrahedra, x -> x[1] <= 2.0)
+        @test length(selected) == getncells(tetrahedra) ÷ 3
+        @test all(e -> all(x -> x[1] <= 2.0, getcoordinates(tetrahedra, e)), selected)
+    end
+
+    # Clamped beam of 12 × 4 × 4 elements with a load of 1 N at the end face, for the tests
+    # of the solid elements. The solid block has 3 × 2 × 2 elements at the end of the beam,
+    # at the top, where the optimization without it leaves little material.
+    beam = generate_grid(Hexahedron, (12, 4, 4), Vec((0.0, 0.0, 0.0)), Vec((12.0, 4.0, 4.0)))
+    beam_dh, beam_cellvalues = redirect_stdout(() -> setup_problem(beam), devnull)
+    beam_support = redirect_stdout(devnull) do
+        fixed = select_nodes_by_plane(beam, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 1e-6)
+        create_constraint_handler(beam_dh, fixed)
+    end
+    beam_load = redirect_stdout(devnull) do
+        end_edge = select_nodes(beam, x -> abs(x[1] - 12.0) < 1e-6 && abs(x[2]) < 1e-6)
+        PointLoad(beam_dh, collect(end_edge), [0.0, -1.0, 0.0])
+    end
+    solid_block = select_elements(beam, x -> x[1] > 9.0 && x[2] > 2.0 && x[3] > 2.0)
+
+    # A run of the beam without its output. The options are the keywords of simp_optimize.
+    function run_beam(
+        filter_type;
+        iterations = 15,
+        volume_fraction = 0.4,
+        export_path = "",
+        options...,
+    )
+        parameters = OptimizationParameters(;
+            volume_fraction = volume_fraction,
+            max_iterations = iterations,
+            tolerance = 1e-9,
+            filter_radius = 1.5,
+            filter_type = filter_type,
+            export_path = export_path,
+        )
+        return redirect_stdout(devnull) do
+            simp_optimize(
+                beam,
+                beam_dh,
+                beam_cellvalues,
+                [beam_load],
+                [beam_support],
+                parameters;
+                options...,
+            )
+        end
+    end
+
+    @testset "Solid elements keep the density 1" begin
+        # The solid elements have the density 1 exactly, because the optimality criteria and
+        # the density filter set it. The bisection keeps the volume 0.4 · 192 of all elements
+        # within 1e-6, so the other elements give the material for the block. Only the start
+        # has more volume: 0.4 in 180 elements and 1 in the 12 elements of the block, 84 with
+        # the sensitivity filter. Without the option, the block has intermediate densities.
+        @test length(solid_block) == 3 * 2 * 2
+        for filter_type in (:sensitivity, :density)
+            result = run_beam(filter_type; solid_elements = solid_block)
+            @test all(result.densities[solid_block] .== 1.0)
+            @test isapprox(result.volume, 0.4 * 192; atol = 1e-6)
+            @test all(isapprox.(result.volume_history[2:end], 0.4 * 192; atol = 1e-6))
+            @test all(1e-3 .<= result.densities .<= 1.0)
+
+            filter_type == :sensitivity && @test isapprox(result.volume_history[1], 84.0)
+
+            without = run_beam(filter_type)
+            @test maximum(without.densities[solid_block]) < 0.99
+        end
+    end
+
+    @testset "Solid elements: forms of the input" begin
+        # An empty list is the run without the option, so every value is the same. A Set and
+        # a list in another order give the run of the sorted list. A repeated number counts
+        # once: the block seven times would have the volume 84, more than the target 76.8.
+        for filter_type in (:sensitivity, :density)
+            without = run_beam(filter_type; iterations = 5)
+            empty = run_beam(filter_type; iterations = 5, solid_elements = Int[])
+            @test empty.densities == without.densities
+            @test empty.energy_history == without.energy_history
+        end
+        sorted = run_beam(:sensitivity; iterations = 5, solid_elements = solid_block)
+        for elements in (Set(solid_block), repeat(reverse(solid_block), 7))
+            result = run_beam(:sensitivity; iterations = 5, solid_elements = elements)
+            @test result.densities == sorted.densities
+        end
+
+        # Errors: numbers outside of the mesh of 192 elements, and a solid region above the
+        # target volume (2 of 12 layers are 0.167 of the volume, the target is 0.15). The
+        # volume of the target itself is an error too: 2 of 4 equal elements are exactly 0.5.
+        @test_throws ErrorException run_beam(:sensitivity; solid_elements = [0, 1])
+        @test_throws ErrorException run_beam(:sensitivity; solid_elements = [192, 193])
+        two_layers = select_elements(beam, x -> x[1] < 2.0)
+        @test_throws ErrorException run_beam(
+            :sensitivity;
+            volume_fraction = 0.15,
+            solid_elements = two_layers,
+        )
+        @test_throws ErrorException EasySIMP.Optimization.check_solid_elements(
+            [1, 2],
+            ones(4),
+            0.5,
+        )
+
+        # The error comes before the logger opens its file, so the progress file of an earlier
+        # run keeps its text
+        mktempdir() do folder
+            progress_file = joinpath(folder, "optimization_progress.csv")
+            write(progress_file, "earlier run")
+            @test_throws ErrorException run_beam(
+                :sensitivity;
+                export_path = folder,
+                solid_elements = [0, 1],
+            )
+            @test read(progress_file, String) == "earlier run"
+        end
+    end
+
+    @testset "Solid elements: density filter vs. finite differences" begin
+        # Compliance and volume as functions of the design densities: the density filter with
+        # the solid block gives the physical densities. Sensitivities by the chain rule
+        # against central differences for elements inside of the block, next to it and far
+        # from it. The error of the compliance relative to the largest sensitivity is about
+        # 1e-8 with the step 1e-4. A smaller step has a larger round-off error. The volume is
+        # linear in the design, so its differences have only the round-off error. With the
+        # filter radius 1.5 an element reaches the neighbors over its faces and edges. The
+        # element 192 in the corner of the block has only solid neighbors, so its
+        # sensitivities are exactly 0.
+        E0, Emin, ν, p = 1.0, 1e-9, 0.3, 3.0
+        model = create_simp_material_model(E0, ν, Emin, p)
+        n_elements = getncells(beam)
+        volumes = fill(1.0, n_elements)
+        cache = redirect_stdout(() -> create_filter_cache(beam, 1.5, volumes), devnull)
+        design = [0.3 + 0.6 * (0.5 + 0.5 * sin(1.7 * i)) for i = 1:n_elements]
+
+        # Physical densities of a design
+        physical(ρ) = apply_density_filter_cached!(
+            zeros(n_elements),
+            cache,
+            ρ;
+            solid_elements = solid_block,
+        )
+        # Displacements and compliance of a design
+        solve(ρ) = solve_static(
+            beam_dh,
+            beam_cellvalues,
+            model,
+            physical(ρ),
+            f -> apply_load_condition!(f, beam_load),
+            beam_support,
+        )
+        # Sensitivities of the design densities from those of the physical densities
+        to_design(sensitivities) = apply_density_filter_chain_rule_cached!(
+            zeros(n_elements),
+            cache,
+            sensitivities;
+            solid_elements = solid_block,
+        )
+
+        # Sensitivities by the chain rule
+        u, _ = solve(design)
+        compliance_sensitivities = to_design(
+            calculate_sensitivities(
+                beam,
+                beam_dh,
+                beam_cellvalues,
+                physical(design),
+                u,
+                E0,
+                Emin,
+                ν,
+                p,
+            ),
+        )
+        volume_sensitivities = to_design(volumes)
+
+        # Elements of the check: two far from the block, those around its edge, its corner
+        near = select_elements(beam, x -> 8.0 < x[1] < 10.0 && x[2] > 1.0 && x[3] > 1.0)
+        elements = [1; 100; near; 192]
+        @test any(in(solid_block), near) && !all(in(solid_block), near)
+
+        # Central differences of the compliance and of the volume
+        step = 1e-4
+        differences = map(elements) do e
+            ρ_plus = copy(design)
+            ρ_plus[e] += step
+            ρ_minus = copy(design)
+            ρ_minus[e] -= step
+            compliance = (solve(ρ_plus)[2] - solve(ρ_minus)[2]) / (2 * step)
+            volume = (sum(physical(ρ_plus)) - sum(physical(ρ_minus))) / (2 * step)
+            return (compliance, volume)
+        end
+        scale = maximum(abs, compliance_sensitivities)
+        @test all(
+            isapprox.(compliance_sensitivities[elements], first.(differences); atol = 1e-7 * scale),
+        )
+        @test all(isapprox.(volume_sensitivities[elements], last.(differences); atol = 1e-9))
+        @test compliance_sensitivities[192] == 0.0 && volume_sensitivities[192] == 0.0
+
+        # The first iteration of simp_optimize uses the same sensitivities: the update of the
+        # start (0.4, and 1 in the block) with the functions checked above gives its result
+        start = fill(0.4, n_elements)
+        start[solid_block] .= 1.0
+        u, _ = solve(start)
+        start_sensitivities = to_design(
+            calculate_sensitivities(
+                beam,
+                beam_dh,
+                beam_cellvalues,
+                physical(start),
+                u,
+                E0,
+                Emin,
+                ν,
+                p,
+            ),
+        )
+        updated, _ = optimality_criteria_update(
+            start,
+            start_sensitivities,
+            to_design(volumes ./ n_elements),
+            0.4,
+            Float64(n_elements),
+            volumes,
+            0.2,
+            0.5;
+            filter_cache = cache,
+            use_density_filter = true,
+            solid_elements = solid_block,
+        )
+        one_iteration = run_beam(:density; iterations = 1, solid_elements = solid_block)
+        @test isapprox(one_iteration.densities, physical(updated); atol = 1e-8)
+    end
 end

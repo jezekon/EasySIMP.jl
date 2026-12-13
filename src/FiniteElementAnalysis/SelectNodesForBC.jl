@@ -28,6 +28,42 @@ function select_nodes(grid::Grid, predicate::Function)
 end
 
 """
+    select_elements(grid::Grid, predicate::Function) -> Vector{Int}
+
+Selects elements whose center satisfies a condition. The result is the input of
+`solid_elements` in `simp_optimize`.
+1. The center of each element is the mean of its nodes.
+2. The element is selected if the predicate is true at its center.
+
+# Arguments
+- `grid`: Computational mesh
+- `predicate`: Function x -> Bool of the center x = [x, y, z]
+
+# Returns
+- Numbers of the selected elements, in increasing order
+
+Example:
+    # Elements up to the distance 9 from the z axis
+    elements = select_elements(grid, x -> hypot(x[1], x[2]) <= 9.0)
+"""
+function select_elements(grid::Grid, predicate::Function)
+    selected_elements = Int[]
+
+    for element_id = 1:getncells(grid)
+        # 1. Center of the element
+        node_coordinates = getcoordinates(grid, element_id)
+        center = sum(node_coordinates) / length(node_coordinates)
+
+        # 2. Condition at the center
+        if predicate(center)
+            push!(selected_elements, element_id)
+        end
+    end
+
+    return selected_elements
+end
+
+"""
     select_nodes_by_plane(grid::Grid, 
                           point::Vector{Float64}, 
                           normal::Vector{Float64}, 
