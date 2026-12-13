@@ -171,7 +171,8 @@ end
 # =============================================================================
 
 """
-    simp_optimize(grid, dh, cellvalues, loads, boundary_conditions, params, acceleration_data=nothing)
+    simp_optimize(grid, dh, cellvalues, loads, boundary_conditions, params, acceleration_data=nothing;
+                  solid_elements=Int[])
 
 Run SIMP topology optimization with memory-optimized implementation.
 
@@ -185,6 +186,9 @@ Run SIMP topology optimization with memory-optimized implementation.
 - `params`: OptimizationParameters
 - `acceleration_data`: Optional tuple (acceleration_vector, density) for body forces; the
   body force density · ρ_e · acceleration acts on every cell and changes with the design
+- `solid_elements`: Numbers of the elements that keep the density 1 during the whole run,
+  for example the surroundings of a bolt (see `select_elements`). Their volume counts in
+  the volume fraction. Default: none
 
 # Returns
 - `OptimizationResult` containing final design and history
@@ -196,9 +200,20 @@ function simp_optimize(
     loads,
     boundary_conditions,
     params::OptimizationParameters,
-    acceleration_data = nothing,
+    acceleration_data = nothing;
+    solid_elements = Int[],
 )
     print_info("Starting SIMP topology optimization")
+
+    # Create volume quadrature and calculate element volumes
+    volume_cellvalues = create_volume_quadrature(grid)
+    element_volumes = calculate_element_volumes(grid, volume_cellvalues)
+    total_volume = sum(element_volumes)
+
+    # Check the solid elements. The logger below overwrites the progress file of an earlier run,
+    # so a wrong input gives its error before that.
+    solid_elements =
+        check_solid_elements(solid_elements, element_volumes, params.volume_fraction)
 
     # Initialize logger
     logger = nothing
@@ -242,8 +257,9 @@ function simp_optimize(
     ke_buffer = zeros(n_basefuncs, n_basefuncs)
     fe_buffer = zeros(n_basefuncs)
 
-    # Initialize densities
+    # Initialize densities: the target volume fraction, and 1 in the solid elements
     densities = fill(params.volume_fraction, n_cells)
+    densities[solid_elements] .= 1.0
     old_densities = zeros(n_cells)
     filtered_densities = zeros(n_cells)
     use_density_filter = params.filter_type == :density
@@ -252,12 +268,13 @@ function simp_optimize(
     material_model =
         create_simp_material_model(params.E0, params.ν, params.Emin, params.p; rho_lin = params.rho_lin)
 
-    # Create volume quadrature and calculate element volumes
-    volume_cellvalues = create_volume_quadrature(grid)
-    element_volumes = calculate_element_volumes(grid, volume_cellvalues)
-    total_volume = sum(element_volumes)
-
     print_data("Total mesh volume: $total_volume")
+
+    # Print the number of the solid elements and their part of the mesh volume
+    if !isempty(solid_elements)
+        solid_fraction = sum(element_volumes[solid_elements]) / total_volume
+        print_data("Solid elements: $(length(solid_elements)), volume fraction $solid_fraction")
+    end
 
     # Create FilterCache - KD-tree built ONCE
     filter_cache = create_filter_cache(grid, params.filter_radius, element_volumes)
@@ -267,7 +284,8 @@ function simp_optimize(
     volume_sens_physical = element_volumes ./ total_volume
     if use_density_filter
         apply_density_filter_chain_rule_cached!(
-            filtered_volume_sensitivities, filter_cache, volume_sens_physical)
+            filtered_volume_sensitivities, filter_cache, volume_sens_physical;
+            solid_elements = solid_elements)
     else
         copyto!(filtered_volume_sensitivities, volume_sens_physical)
     end
@@ -303,7 +321,12 @@ function simp_optimize(
 
         # Density filter: compute physical densities before assembly
         if use_density_filter
-            apply_density_filter_cached!(filtered_densities, filter_cache, densities)
+            apply_density_filter_cached!(
+                filtered_densities,
+                filter_cache,
+                densities;
+                solid_elements = solid_elements,
+            )
             physical_densities = filtered_densities
         else
             physical_densities = densities
@@ -355,7 +378,8 @@ function simp_optimize(
             apply_density_filter_chain_rule_cached!(
                 filtered_sensitivities,
                 filter_cache,
-                sensitivities,
+                sensitivities;
+                solid_elements = solid_elements,
             )
         else
             # Sigmund's sensitivity filter
@@ -379,6 +403,7 @@ function simp_optimize(
             params.damping;
             filter_cache = filter_cache,
             use_density_filter = use_density_filter,
+            solid_elements = solid_elements,
         )
 
         # Check convergence
@@ -496,7 +521,12 @@ function simp_optimize(
 
     # Compute final physical densities
     if use_density_filter
-        apply_density_filter_cached!(filtered_densities, filter_cache, densities)
+        apply_density_filter_cached!(
+            filtered_densities,
+            filter_cache,
+            densities;
+            solid_elements = solid_elements,
+        )
         final_physical_densities = filtered_densities
     else
         final_physical_densities = densities
@@ -552,6 +582,50 @@ end
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
+
+"""
+    check_solid_elements(solid_elements, element_volumes, volume_fraction) -> Vector{Int}
+
+Check the solid elements of `simp_optimize`. An input that does not satisfy step 2 or 3 gives
+an error.
+1. Each number is kept once, in increasing order.
+2. Every number must be an element of the mesh.
+3. The solid elements must have less volume than the target, so that a part of the target
+   volume is left for the other elements.
+
+# Arguments
+- `solid_elements`: Numbers of the solid elements, in any collection
+- `element_volumes`: Volume of each element
+- `volume_fraction`: Target volume fraction
+
+# Returns
+- Numbers of the solid elements, each once, in increasing order
+"""
+function check_solid_elements(solid_elements, element_volumes, volume_fraction)
+    # 1. Each number once, in increasing order
+    checked_elements = sort!(unique(Int.(collect(solid_elements))))
+    isempty(checked_elements) && return Int[]
+
+    # 2. Only elements of the mesh
+    n_cells = length(element_volumes)
+    if first(checked_elements) < 1 || last(checked_elements) > n_cells
+        error(
+            "solid_elements has the numbers $(first(checked_elements)) to " *
+            "$(last(checked_elements)), but the mesh has the elements 1 to $n_cells",
+        )
+    end
+
+    # 3. Volume below the target
+    solid_fraction = sum(element_volumes[checked_elements]) / sum(element_volumes)
+    if solid_fraction >= volume_fraction
+        error(
+            "solid_elements has the volume fraction $solid_fraction, but the target " *
+            "volume fraction is $volume_fraction",
+        )
+    end
+
+    return checked_elements
+end
 
 """
     solve_equilibrium!(u, K, f, dh, cellvalues, material_model, physical_densities, cache,

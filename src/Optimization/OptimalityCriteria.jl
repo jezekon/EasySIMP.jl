@@ -39,7 +39,8 @@ end
 """
     optimality_criteria_update(densities, sensitivities, volume_sensitivities,
                               target_volume_fraction, total_volume, element_volumes,
-                              move_limit, damping)
+                              move_limit, damping; filter_cache=nothing,
+                              use_density_filter=false, solid_elements=Int[])
 
 Update design variables using the Optimality Criteria method.
 
@@ -54,6 +55,8 @@ Update design variables using the Optimality Criteria method.
 - `move_limit`: Maximum change in density per iteration (default: 0.2), a number or one
   value per element
 - `damping`: Damping coefficient (default: 0.5)
+- `solid_elements`: Numbers of the elements that keep the density 1 (default: none). Their
+  volume counts in the target volume
 
 # Returns
 - `(new_densities, lagrange_multiplier)`: Updated densities and final λ
@@ -76,6 +79,7 @@ function optimality_criteria_update(
     damping::Float64 = 0.5;
     filter_cache::Union{FilterCache, Nothing} = nothing,
     use_density_filter::Bool = false,
+    solid_elements::Vector{Int} = Int[],
 )
     # Check sensitivity health (warns only if problems detected)
     check_sensitivity_health(sensitivities)
@@ -129,9 +133,18 @@ function optimality_criteria_update(
             )
         end
 
+        # The solid elements keep the density 1 (passive elements, Andreassen et al. 2011,
+        # Sect. 5.3). Their value from the formula is not used.
+        new_densities[solid_elements] .= 1.0
+
         # Apply density filter before volume check (physical densities for constraint)
         if use_density_filter
-            apply_density_filter_cached!(filtered_new_densities, filter_cache, new_densities)
+            apply_density_filter_cached!(
+                filtered_new_densities,
+                filter_cache,
+                new_densities;
+                solid_elements = solid_elements,
+            )
         end
 
         # Check volume constraint on physical densities

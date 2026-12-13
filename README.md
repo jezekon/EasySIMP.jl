@@ -10,6 +10,7 @@ EasySIMP is a Julia package for topology optimization using the Solid Isotropic 
 
 - **SIMP Optimization**: Classic topology optimization with penalization parameter control and sensitivity filtering
 - **Mesh Support**: Linear hexahedral and tetrahedral elements; supports VTU import and simple hexahedral mesh generation
+- **Solid Regions**: Elements that keep the density 1 during the optimization, for example around a bolt
 - **Boundary Conditions**: Fixed supports, sliding planes, distributed forces, surface traction, and body forces
 - **Progress Monitoring**: Real-time optimization progress with energy and volume tracking
 - **ParaView Export**: VTU output with density field, displacement, and stress
@@ -38,6 +39,7 @@ The package exports the following symbols, grouped by module:
 | Boundary conditions | `create_constraint_handler` |
 | Forces | `apply_force!`, `apply_surface_traction!`, `get_boundary_facets` |
 | Node selection | `select_nodes`, `select_nodes_by_plane`, `select_nodes_by_circle`, `select_nodes_by_cylinder`, `select_nodes_by_arc` |
+| Element selection | `select_elements` |
 | Optimization | `simp_optimize`, `OptimizationParameters` |
 | Load conditions | `AbstractLoadCondition`, `PointLoad`, `SurfaceTractionLoad` |
 | Filter cache (advanced) | `FilterCache`, `create_filter_cache` |
@@ -49,7 +51,7 @@ The package exports the following symbols, grouped by module:
 Run SIMP topology optimization:
 
 ```julia
-simp_optimize(grid, dh, cellvalues, forces, boundary_conditions, params, acceleration_data)
+simp_optimize(grid, dh, cellvalues, forces, boundary_conditions, params, acceleration_data; solid_elements)
 ```
 
 ### Parameters
@@ -61,6 +63,7 @@ simp_optimize(grid, dh, cellvalues, forces, boundary_conditions, params, acceler
 - `boundary_conditions`: Vector of constraint handlers from `create_constraint_handler` (fixed or sliding)
 - `params::OptimizationParameters`: Configuration options
 - `acceleration_data`: Optional tuple `(acceleration_vector, base_density)` for body forces
+- `solid_elements`: Optional list of element numbers. These elements keep the density 1 during the whole run, for example `select_elements(grid, x -> hypot(x[1], x[2]) <= 9.0)` for a cylinder around the z axis. Their volume counts in the volume fraction. Default: none
 
 ### Return Value
 - `OptimizationResult`: Complete optimization results including densities, displacements, stresses, and convergence history
