@@ -1,0 +1,9 @@
+[deps]
+EasySIMP = "68c0280d-5a7e-4b98-9b95-c38272d475d5"
+Ferrite = "c061ca5d-56c9-439f-9c0e-210fe06d3992"
+Gridap = "56d4f2e9-7ea1-5844-9cf6-b9c51ca7ce8e"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+
+[compat]
+Gridap = "0.20"

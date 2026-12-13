@@ -11,6 +11,11 @@ using EasySIMP.Utils
 # Unit tests of the finite element and sensitivity building blocks. The full
 # optimizations (cantilever, gripper) are in test/Examples
 # (01_basic_cantilever.jl, 04_gripper_complex.jl) and check their own results.
+# The comparison with other codes (top88.m, Gridap) is in test/Reference.
+
+# One BLAS thread. The matrices of the tests are small, so more threads do not help. Next to
+# another computation they make the tests many times slower.
+LinearAlgebra.BLAS.set_num_threads(1)
 
 # Linear static solution: assemble K for the densities, add the loads, apply the
 # boundary conditions, solve. Returns u and the compliance fᵀu.
@@ -47,6 +52,8 @@ function optimize_beam(n, h, load_height, force; options...)
 end
 
 @testset "EasySIMP.jl Tests" begin
+    include("Reference/reference_tests.jl")
+
     # Cantilever mesh of 01_basic_cantilever.jl: 60 × 20 × 4 mm, 1 mm hexahedra
     grid = generate_grid(Hexahedron, (60, 20, 4), Vec((0.0, 0.0, 0.0)), Vec((60.0, 20.0, 4.0)))
     dh, cellvalues = setup_problem(grid)
