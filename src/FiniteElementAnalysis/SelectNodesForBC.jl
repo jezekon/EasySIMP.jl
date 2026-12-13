@@ -64,18 +64,46 @@ function select_elements(grid::Grid, predicate::Function)
 end
 
 """
+    check_selection_tolerance(grid::Grid, tolerance::Float64)
+
+Warns when the tolerance of a node selection is not much smaller than the elements. The
+tolerance is in the units of the mesh, so 1e-4 is 0.1 mm in a mesh in meters. A tolerance
+close to the element size selects nodes of more than one layer. The warning comes at 1 % of
+the mean element size, because the elements of a graded mesh can be much smaller than the
+mean.
+
+# Arguments
+- `grid`: Computational mesh
+- `tolerance`: Distance tolerance of the node selection
+
+# Returns
+- `nothing`
+"""
+function check_selection_tolerance(grid::Grid, tolerance::Float64)
+    # Compare the tolerance with the mean element size
+    element_size = estimate_element_size(grid)
+    if tolerance > 0.01 * element_size
+        @warn "The tolerance $tolerance of the node selection is more than 1 % of the " *
+              "mean element size $element_size. Nodes of more than one layer can be " *
+              "selected. Give a smaller tolerance as the last argument."
+    end
+    return nothing
+end
+
+"""
     select_nodes_by_plane(grid::Grid, 
                           point::Vector{Float64}, 
                           normal::Vector{Float64}, 
                           tolerance::Float64=1e-4)
 
-Selects nodes that lie on a plane defined by a point and normal vector.
+Selects nodes that lie on a plane defined by a point and normal vector. Warns when the
+tolerance is more than 1 % of the mean element size.
 
 Parameters:
 - `grid`: Computational mesh
 - `point`: A point on the plane [x, y, z]
 - `normal`: Normal vector to the plane [nx, ny, nz]
-- `tolerance`: Distance tolerance for node selection
+- `tolerance`: Distance tolerance for node selection, in the units of the mesh
 
 Returns:
 - Set of node IDs that lie on the plane
@@ -86,6 +114,9 @@ function select_nodes_by_plane(
     normal::Vector{Float64},
     tolerance::Float64 = 1e-4,
 )
+    # Warn about a tolerance close to the element size
+    check_selection_tolerance(grid, tolerance)
+
     # Normalize the normal vector
     unit_normal = normal / norm(normal)
 
@@ -100,14 +131,15 @@ end
                            radius::Float64, 
                            tolerance::Float64=1e-6)
 
-Selects nodes that lie on a circular region defined by center, normal and radius.
+Selects nodes that lie on a circular region defined by center, normal and radius. Warns
+when the tolerance is more than 1 % of the mean element size.
 
 Parameters:
 - `grid`: Computational mesh
 - `center`: Center of the circle [x, y, z]
 - `normal`: Normal vector to the plane containing the circle [nx, ny, nz]
 - `radius`: Radius of the circle
-- `tolerance`: Distance tolerance for node selection
+- `tolerance`: Distance tolerance for node selection, in the units of the mesh
 
 Returns:
 - Set of node IDs that lie on the circular region
@@ -119,6 +151,9 @@ function select_nodes_by_circle(
     radius::Float64,
     tolerance::Float64 = 1e-6,
 )
+    # Warn about a tolerance close to the element size
+    check_selection_tolerance(grid, tolerance)
+
     # Normalize the normal vector
     unit_normal = normal / norm(normal)
 
@@ -148,14 +183,15 @@ end
                              radius::Float64, 
                              tolerance::Float64=1e-4)
 
-Selects nodes that lie on a cylindrical surface.
+Selects nodes that lie on a cylindrical surface. Warns when the tolerance is more than 1 %
+of the mean element size.
 
 Parameters:
 - `grid`: Computational mesh
 - `axis_point`: A point on the cylinder axis [x, y, z]
 - `axis_direction`: Direction vector of the axis [dx, dy, dz]
 - `radius`: Radius of the cylinder
-- `tolerance`: Distance tolerance for node selection
+- `tolerance`: Distance tolerance for node selection, in the units of the mesh
 
 Returns:
 - Set of node IDs that lie on the cylindrical surface
@@ -167,6 +203,9 @@ function select_nodes_by_cylinder(
     radius::Float64,
     tolerance::Float64 = 1e-4,
 )
+    # Warn about a tolerance close to the element size
+    check_selection_tolerance(grid, tolerance)
+
     unit_axis = axis_direction / norm(axis_direction)
 
     function on_cylinder(coord)
@@ -199,7 +238,8 @@ end
                         tolerance::Float64=1e-4)
 
 Selects nodes on a cylindrical arc defined by axis, radius and angle range.
-Angles are in DEGREES, measured counter-clockwise from reference direction.
+Angles are in DEGREES, measured counter-clockwise from reference direction. The tolerance
+is in the units of the mesh. Warns when it is more than 1 % of the mean element size.
 """
 function select_nodes_by_arc(
     grid::Grid,
@@ -210,6 +250,9 @@ function select_nodes_by_arc(
     angle_end::Float64,
     tolerance::Float64 = 1e-4,
 )
+    # Warn about a tolerance close to the element size
+    check_selection_tolerance(grid, tolerance)
+
     unit_axis = axis / norm(axis)
 
     # Reference directions perpendicular to axis
