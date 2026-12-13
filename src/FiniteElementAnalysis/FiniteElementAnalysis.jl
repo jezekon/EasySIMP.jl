@@ -637,10 +637,9 @@ function initialize_element_cache(dh, cellvalues, material_model, n_cells)
         unit_matrices[cell_id] = ke_unit
     end
 
-    # Store unit material parameters for scaling
+    # Store μ of the solid material for scaling
     cache = Dict{Symbol,Any}()
     cache[:unit_matrices] = unit_matrices
-    cache[:λ_unit] = λ_unit
     cache[:μ_unit] = μ_unit
 
     print_success("Element cache initialized: $(n_cells) unit matrices")
@@ -704,7 +703,7 @@ function assemble_with_cache!(
     fe_buffer,
 )
     unit_matrices = cache[:unit_matrices]
-    λ_unit = cache[:λ_unit]
+    μ_unit = cache[:μ_unit]
 
     fill!(fe_buffer, 0.0)
     assembler = start_assemble(K, f)
@@ -713,9 +712,10 @@ function assemble_with_cache!(
         cell_id = cellid(cell)
         density = densities[cell_id]
 
-        # Get current material parameters
-        λ_current, _ = material_model(density)
-        scaling_factor = λ_current / λ_unit
+        # Get current material parameters. λ and μ are proportional to Young's modulus, but
+        # λ = 0 for ν = 0, so the factor comes from μ.
+        _, μ_current = material_model(density)
+        scaling_factor = μ_current / μ_unit
 
         # In-place scaling: ke_buffer = scaling_factor * unit_matrix
         unit_ke = unit_matrices[cell_id]

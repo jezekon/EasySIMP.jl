@@ -278,6 +278,29 @@ end
         @test !@test_logs((:warn, r"range"), check_sensitivity_health([-1e-20, -1e-20, -1.0]))
     end
 
+    @testset "Poisson's ratio 0: bar in tension" begin
+        # For ν = 0 a bar in tension does not get thinner, so the clamped end does not disturb
+        # it: the stress is F/A everywhere and the linear hexahedra contain the solution. The
+        # sensitivities are the same in all elements, so the optimization keeps the uniform
+        # start 0.4. The energy is exactly U = F² L / (2 A E(0.4)), here with F = 1, L = 6,
+        # A = 4 and E(0.4) = Emin + 0.4³ (E0 - Emin).
+        for use_cache in (true, false)
+            result = optimize_beam(
+                (6, 2, 2),
+                1.0,
+                2,
+                [1.0, 0.0, 0.0];
+                ν = 0.0,
+                volume_fraction = 0.4,
+                use_cache = use_cache,
+            )
+            E = 1e-9 + 0.4^3 * (1.0 - 1e-9)
+            @test result.converged
+            @test isapprox(result.energy, 6.0 / (2 * 4.0 * E); rtol = 1e-8)
+            @test maximum(abs, result.densities .- 0.4) < 1e-8
+        end
+    end
+
     @testset "Filter radius from all cells" begin
         # The filter radius is filter_radius × the mean element size of ALL cells. On
         # the unstructured gripper mesh the first 10 cells give 2.775 mm, all cells
