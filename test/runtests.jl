@@ -336,9 +336,54 @@ end
         # 3.9386 mm (median 3.981, range 2.10–5.70), so R = 1.5 is 5.908 mm.
         mesh_path = joinpath(@__DIR__, "..", "data", "stul14.vtu")
         gripper_grid = redirect_stdout(() -> import_mesh(mesh_path), devnull)
-        element_sizes = EasySIMP.Optimization.calculate_element_sizes(gripper_grid)
+        element_sizes = EasySIMP.FiniteElementAnalysis.calculate_element_sizes(gripper_grid)
         @test isapprox(estimate_element_size(gripper_grid), 3.9386; atol = 1e-4)
         @test estimate_element_size(gripper_grid) ≈ sum(element_sizes) / length(element_sizes)
+    end
+
+    @testset "Tolerance of the node selection" begin
+        # A cube of 4 × 4 × 4 hexahedra with the edge 1 (mm) and 4e-5 (m). The mean element
+        # size is the edge, so the warning comes above 0.01 in mm and above 4e-7 in m. The
+        # default tolerances 1e-4 and 1e-6 give no warning in mm and a warning in m. A given
+        # tolerance of half an edge gives the warning in both. In m, 1e-4 is 2.5 edges, so
+        # the plane x = 0 takes the layers at x = 0, 4e-5 and 8e-5, which are 3 of the 5
+        # layers of 25 nodes. The tolerance 1e-9 takes one layer and gives no warning.
+        x_axis = [1.0, 0.0, 0.0]
+        for edge in (1.0, 4e-5)
+            corner = Vec((4.0, 4.0, 4.0)) * edge
+            cube = generate_grid(Hexahedron, (4, 4, 4), Vec((0.0, 0.0, 0.0)), corner)
+            center = [0.0, 2.0, 2.0] * edge
+            default_selections = (
+                () -> select_nodes_by_plane(cube, zeros(3), x_axis),
+                () -> select_nodes_by_circle(cube, center, x_axis, edge),
+                () -> select_nodes_by_cylinder(cube, center, x_axis, edge),
+                () -> select_nodes_by_arc(cube, center, x_axis, edge, 0.0, 360.0),
+            )
+            for select in default_selections
+                if edge == 1.0
+                    @test_logs min_level = Base.CoreLogging.Warn redirect_stdout(select, devnull)
+                else
+                    @test_logs (:warn, r"tolerance") redirect_stdout(select, devnull)
+                end
+            end
+            @test_logs (:warn, r"tolerance") select_nodes_by_plane(
+                cube,
+                zeros(3),
+                x_axis,
+                0.5 * edge,
+            )
+
+            if edge == 4e-5
+                plane = @test_logs (:warn, r"tolerance") select_nodes_by_plane(
+                    cube,
+                    zeros(3),
+                    x_axis,
+                )
+                @test length(plane) == 3 * 25
+                plane = @test_logs select_nodes_by_plane(cube, zeros(3), x_axis, 1e-9)
+                @test length(plane) == 25
+            end
+        end
     end
 
     @testset "Selection of elements by their center" begin
@@ -379,6 +424,7 @@ end
         filter_type;
         iterations = 15,
         volume_fraction = 0.4,
+        filter_radius = 1.5,
         export_path = "",
         options...,
     )
@@ -386,7 +432,7 @@ end
             volume_fraction = volume_fraction,
             max_iterations = iterations,
             tolerance = 1e-9,
-            filter_radius = 1.5,
+            filter_radius = filter_radius,
             filter_type = filter_type,
             export_path = export_path,
         )
@@ -585,5 +631,33 @@ end
         )
         one_iteration = run_beam(:density; iterations = 1, solid_elements = solid_block)
         @test isapprox(one_iteration.densities, physical(updated); atol = 1e-8)
+    end
+
+    @testset "Density filter with the radius 0" begin
+        # With the radius 0, every filter weight is 0, so both filters keep the densities and
+        # the sensitivities. The chain rule therefore returns its input, with 0 in the solid
+        # elements, whose physical density does not depend on the design. The runs with the
+        # two filters then do the same operations, so their results are equal.
+        n_elements = getncells(beam)
+        cache = redirect_stdout(() -> create_filter_cache(beam, 0.0, ones(n_elements)), devnull)
+        sensitivities = [sin(1.7 * i) for i = 1:n_elements]
+        @test apply_density_filter_chain_rule_cached!(zeros(n_elements), cache, sensitivities) ==
+              sensitivities
+        expected = copy(sensitivities)
+        expected[solid_block] .= 0.0
+        @test apply_density_filter_chain_rule_cached!(
+            zeros(n_elements),
+            cache,
+            sensitivities;
+            solid_elements = solid_block,
+        ) == expected
+
+        for elements in (Int[], solid_block)
+            density = run_beam(:density; filter_radius = 0.0, solid_elements = elements)
+            sensitivity = run_beam(:sensitivity; filter_radius = 0.0, solid_elements = elements)
+            @test all(isfinite, density.densities)
+            @test density.densities == sensitivity.densities
+            @test density.energy_history == sensitivity.energy_history
+        end
     end
 end

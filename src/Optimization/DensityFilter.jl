@@ -80,7 +80,8 @@ filtered (physical) space back to design variable space.
 Formula: ∂f/∂ρ_e = Σ_{i∈N_e} (H_ie V_e / Σ_j H_ij V_j) * ∂f/∂ρ̃_i
 
 Uses the transpose of the density filter operator. The physical density of a solid element
-is 1 for every design, so the sum leaves out the solid elements i.
+is 1 for every design, so the sum leaves out the solid elements i. With the filter radius 0,
+the filter keeps every density, so the sensitivities pass through unchanged.
 
 # Arguments
 - `filtered_sens`: Output vector (modified in-place)
@@ -133,6 +134,10 @@ function apply_density_filter_chain_rule_cached!(
                         (weight * element_volumes[e] / denominator_i) * sensitivities[i]
                 end
             end
+        else
+            # Filter radius 0: the filter keeps the density of i, so its sensitivity passes
+            # through unchanged
+            filtered_sens[i] += sensitivities[i]
         end
     end
 

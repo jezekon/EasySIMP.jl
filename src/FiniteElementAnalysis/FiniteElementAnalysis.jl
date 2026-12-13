@@ -30,6 +30,7 @@ export setup_problem,
     create_volume_quadrature,
     initialize_element_cache
 
+include("ElementSize.jl")
 include("SelectNodesForBC.jl")
 include("LoadConditions.jl")
 export select_nodes,
