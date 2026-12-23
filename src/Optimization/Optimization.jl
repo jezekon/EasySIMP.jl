@@ -73,7 +73,8 @@ Files written during the run:
   per iteration and `optimization_summary.txt`. With the empty default, no files are written
 - `export_interval` (0): Write a VTU file every N iterations, 0 writes none. Needs `export_path`
 - `tolerance_checkpoints` (Float64[]): Write a VTU file when the largest change of a density first
-  falls below each of these values. Needs `export_path`
+  falls below each of these values. The name has the value in percent: `final_results_05tol.vtu`
+  for 0.05, `final_results_0_5tol.vtu` for 0.005. Needs `export_path`
 - `task_name` ("SIMP_Optimization"): Name of the run in the summary file
 """
 mutable struct OptimizationParameters
@@ -486,8 +487,7 @@ function simp_optimize(
             for (idx, cp) in enumerate(params.tolerance_checkpoints)
                 if !checkpoint_triggered[idx] && change < cp
                     checkpoint_triggered[idx] = true
-                    tol_pct = round(Int, cp * 100)
-                    tol_str = @sprintf("%02d", tol_pct)
+                    tol_str = checkpoint_label(cp)
 
                     print_info(
                         "Tolerance checkpoint $(cp) reached at iteration $(iteration)",
@@ -610,6 +610,28 @@ end
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
+
+"""
+    checkpoint_label(tolerance) -> String
+
+Tolerance in percent for the file name of a tolerance checkpoint. A whole number has two digits,
+so 0.05 gives "05". In another number, the decimal point is replaced, so 0.005 gives "0_5" and
+does not share its file with 0.001.
+
+# Arguments
+- `tolerance`: Value from `tolerance_checkpoints`
+
+# Returns
+- Label for the file name
+"""
+function checkpoint_label(tolerance)
+    # Percent without the round-off error of the multiplication
+    percent = round(100 * tolerance; sigdigits = 6)
+    if percent >= 1 && isinteger(percent)
+        return @sprintf("%02d", percent)
+    end
+    return replace(string(percent), "." => "_")
+end
 
 """
     check_filter_type(filter_type)
