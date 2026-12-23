@@ -33,7 +33,8 @@ mutable struct OptimizationLogger
 end
 
 """
-    log_iteration!(logger, iteration, energy, volume_fraction, max_change)
+    log_iteration!(logger, iteration, energy, volume_fraction, max_change,
+                   lagrange_multiplier, grayness, max_displacement)
 
 Log a single iteration to the CSV file.
 """

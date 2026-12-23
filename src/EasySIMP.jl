@@ -14,7 +14,10 @@ Main features:
 """
 module EasySIMP
 
-const VERSION = v"0.1.0"
+# Version of the package, read from Project.toml. A change of this file compiles the package
+# again, otherwise the constant would keep the old version.
+include_dependency("../Project.toml")
+const VERSION = pkgversion(@__MODULE__)
 
 # Core dependencies
 using Ferrite

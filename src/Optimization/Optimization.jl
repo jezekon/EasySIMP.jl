@@ -28,33 +28,53 @@ include("OptimizationLogger.jl")
 # =============================================================================
 
 """
-    OptimizationParameters
+    OptimizationParameters(; E0 = 1.0, volume_fraction = 0.5, filter_radius = 1.5, ...)
 
-Parameters for SIMP topology optimization.
+Parameters for SIMP topology optimization. Every field is a keyword argument of the
+constructor. The default value is in parentheses.
+
+The package has no units of its own. All inputs must be in one consistent system, for example
+N, mm, MPa and t, where the energy is in N·mm.
 
 # Fields
-- `E0`: Base Young's modulus
-- `Emin`: Minimum Young's modulus (void regions)
-- `ν`: Poisson's ratio
-- `p`: SIMP penalization power
-- `volume_fraction`: Target volume fraction
-- `max_iterations`: Maximum optimization iterations
-- `tolerance`: Convergence tolerance
-- `filter_radius`: Filter radius (× element size)
-- `filter_type`: Filter type (:sensitivity or :density)
-- `move_limit`: OC move limit
-- `damping`: OC damping coefficient
-- `adaptive_move`: Per-element move limits, adapted like the asymptotes of MMA (Svanberg
+Material:
+- `E0` (1.0): Young's modulus of the solid material
+- `Emin` (1e-9): Young's modulus of the void elements, in the units of `E0`. It must be much
+  smaller than `E0`, for example 1e-9 · `E0`
+- `ν` (0.3): Poisson's ratio
+- `p` (3.0): SIMP penalization power
+- `rho_lin` (0.0): Stiffness interpolation is linear below this density, 0 gives plain SIMP.
+  Use about 0.1 with body forces (Bruyneel & Duysinx 2005), see `simp_interpolation`
+
+Optimization:
+- `volume_fraction` (0.5): Target volume divided by the volume of the mesh
+- `max_iterations` (200): Maximum number of iterations
+- `tolerance` (0.01): The run converges when no density changes by this value or more in one
+  iteration
+- `move_limit` (0.2): Maximum change of a density in one iteration
+- `damping` (0.5): Damping exponent of the optimality criteria (OC) update
+- `adaptive_move` (false): Per-element move limits, adapted like the asymptotes of MMA (Svanberg
   1987): ×0.7 when the change of ρ_e reverses its sign, ×1.2 (up to `move_limit`) when it
   keeps it, floor 1e-3. Stops the period-two oscillation of OC under design-dependent body
-  forces (default false: fixed `move_limit`)
-- `use_cache`: Enable element matrix caching
-- `export_interval`: Export results every N iterations (0 = disabled)
-- `export_path`: Directory for intermediate results
-- `task_name`: Name for logging
-- `tolerance_checkpoints`: List of tolerance values for intermediate export
-- `rho_lin`: Stiffness interpolation is linear below this density (default 0: plain SIMP);
-  use about 0.1 with body forces (Bruyneel & Duysinx 2005), see `simp_interpolation`
+  forces. With `false`, `move_limit` is fixed
+
+Filter:
+- `filter_type` (:sensitivity): `:sensitivity` or `:density`
+- `filter_radius` (1.5): Filter radius as a multiple of the mean element size. 0 turns the
+  filter off
+
+Computation:
+- `use_cache` (true): Store the stiffness matrix of every element for the whole run. The assembly
+  of the stiffness matrix then only scales the stored matrices. The sensitivity analysis does not
+  use them
+
+Files written during the run:
+- `export_path` (""): Directory for the files. It gets `optimization_progress.csv` with one line
+  per iteration and `optimization_summary.txt`. With the empty default, no files are written
+- `export_interval` (0): Write a VTU file every N iterations, 0 writes none. Needs `export_path`
+- `tolerance_checkpoints` (Float64[]): Write a VTU file when the largest change of a density first
+  falls below each of these values. Needs `export_path`
+- `task_name` ("SIMP_Optimization"): Name of the run in the summary file
 """
 mutable struct OptimizationParameters
     # Material properties
@@ -144,14 +164,16 @@ end
 Results from SIMP topology optimization.
 
 # Fields
-- `densities`: Final density distribution
-- `displacements`: Final displacement vector
+- `densities`: Final density of each element. With the density filter, these are the filtered
+  (physical) densities
+- `displacements`: Final displacement vector, in the dof numbering of the DofHandler
 - `stresses`: Stress field (Dict of stress tensors)
-- `energy`: Final energy value
+- `energy`: Final strain energy U = ½ uᵀ K u. It is half of the compliance c = uᵀ K u that top88
+  prints
 - `volume`: Final volume
 - `iterations`: Number of iterations performed
 - `converged`: Whether optimization converged
-- `energy_history`: Energy at each iteration
+- `energy_history`: Strain energy at each iteration
 - `volume_history`: Volume at each iteration
 """
 struct OptimizationResult
@@ -174,7 +196,11 @@ end
     simp_optimize(grid, dh, cellvalues, loads, boundary_conditions, params, acceleration_data=nothing;
                   solid_elements=Int[])
 
-Run SIMP topology optimization with memory-optimized implementation.
+Run SIMP topology optimization with memory-optimized implementation. It minimizes the strain
+energy U = ½ uᵀ K u for the given volume fraction.
+
+The supports must prevent every rigid body motion of the mesh (3 translations and 3 rotations).
+Otherwise the stiffness matrix is singular, and the run usually stops with a `PosDefException`.
 
 # Arguments
 - `grid`: Ferrite Grid object
@@ -191,7 +217,8 @@ Run SIMP topology optimization with memory-optimized implementation.
   the volume fraction. Default: none
 
 # Returns
-- `OptimizationResult` containing final design and history
+- `OptimizationResult` with the final design and the history, for example `results.densities`,
+  `results.energy` and `results.converged`. See `?EasySIMP.OptimizationResult`
 """
 function simp_optimize(
     grid::Grid,
@@ -210,8 +237,9 @@ function simp_optimize(
     element_volumes = calculate_element_volumes(grid, volume_cellvalues)
     total_volume = sum(element_volumes)
 
-    # Check the solid elements. The logger below overwrites the progress file of an earlier run,
-    # so a wrong input gives its error before that.
+    # Check the filter type and the solid elements. The logger below overwrites the progress file
+    # of an earlier run, so a wrong input gives its error before that.
+    check_filter_type(params.filter_type)
     solid_elements =
         check_solid_elements(solid_elements, element_volumes, params.volume_fraction)
 
@@ -582,6 +610,26 @@ end
 # =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
+
+"""
+    check_filter_type(filter_type)
+
+Check the filter type of `simp_optimize`. Every name other than `:sensitivity` and `:density`
+gives an error.
+
+# Arguments
+- `filter_type`: Filter type from the `OptimizationParameters`
+
+# Returns
+- `nothing`
+"""
+function check_filter_type(filter_type)
+    # Only the two filters of the package
+    if !(filter_type in (:sensitivity, :density))
+        error("filter_type is :$filter_type, but it must be :sensitivity or :density")
+    end
+    return nothing
+end
 
 """
     check_solid_elements(solid_elements, element_volumes, volume_fraction) -> Vector{Int}

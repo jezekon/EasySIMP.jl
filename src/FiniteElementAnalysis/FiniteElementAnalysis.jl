@@ -129,22 +129,25 @@ end
 # =============================================================================
 
 """
-    setup_problem(grid::Grid, interpolation_order::Int=1)
+    setup_problem(grid::Grid)
 
 Set up the finite element problem for the given grid: a vector displacement field
-of Lagrange elements on the cell type of the grid (tetrahedra or hexahedra).
+of linear Lagrange elements on the cell type of the grid (tetrahedra or hexahedra).
 `simp_optimize` allocates its own stiffness matrix and force vector.
+
+# Arguments
+- `grid`: Computational mesh, from `generate_grid` of Ferrite or from `import_mesh`
 
 # Returns
 - `dh`: DofHandler
 - `cellvalues`: CellValues for interpolation and integration
 """
-function setup_problem(grid::Grid, interpolation_order::Int = 1)
+function setup_problem(grid::Grid)
     dim = 3
 
     refshape = getrefshape(getcelltype(grid))
     println("Setting up problem with $(nameof(getcelltype(grid))) elements")
-    ip = Lagrange{refshape,interpolation_order}()^dim
+    ip = Lagrange{refshape,1}()^dim
     qr = QuadratureRule{refshape}(2)
 
     cellvalues = CellValues(qr, ip)

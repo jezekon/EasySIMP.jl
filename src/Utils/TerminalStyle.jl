@@ -15,17 +15,37 @@ function print_styled(msg::String, style::String, label::String)
     println("\e[$(style)m$(label) $(cleaned_msg)\e[0m")
 end
 
-# Info messages - blue color for general information
+"""
+    print_info(msg)
+
+Print a message with general information, in blue with the label `[INFO]`.
+"""
 print_info(msg::String) = print_styled(msg, "1;34", "[INFO]")
 
-# Error messages - red color for critical issues
+"""
+    print_error(msg)
+
+Print an error message, in red with the label `[ERROR]`. The run does not stop.
+"""
 print_error(msg::String) = print_styled(msg, "1;31", "[ERROR]")
 
-# Warning messages - orange/yellow color for potential issues
+"""
+    print_warning(msg)
+
+Print a warning, in yellow with the label `[WARNING]`.
+"""
 print_warning(msg::String) = print_styled(msg, "1;33", "[WARNING]")
 
-# Success messages - green color for completion and positive results
+"""
+    print_success(msg)
+
+Print a message about a finished step, in green with the label `[SUCCESS]`.
+"""
 print_success(msg::String) = print_styled(msg, "1;32", "[SUCCESS]")
 
-# Highlighting important messages
+"""
+    print_data(msg)
+
+Print a value or a result, in yellow without a label.
+"""
 print_data(msg::String) = print_styled(msg, "33", "")
