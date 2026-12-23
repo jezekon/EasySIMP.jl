@@ -1,5 +1,7 @@
 using Test
+using TOML
 using Ferrite
+using WriteVTK
 using LinearAlgebra
 using EasySIMP
 using EasySIMP.MeshImport
@@ -658,6 +660,161 @@ end
             @test all(isfinite, density.densities)
             @test density.densities == sensitivity.densities
             @test density.energy_history == sensitivity.energy_history
+        end
+    end
+
+    @testset "Filter type with a typo" begin
+        # Only two names are filters. Any other name stops the run before the first iteration.
+        @test_throws ErrorException run_beam(:desnity)
+        @test_throws ErrorException EasySIMP.Optimization.check_filter_type(:none)
+        @test EasySIMP.Optimization.check_filter_type(:density) === nothing
+    end
+
+    @testset "Supports of the examples 02 and 03" begin
+        # The supports must prevent the 6 rigid body motions. Otherwise the stiffness matrix is
+        # singular, and it depends on the round-off error whether the solver stops. The test
+        # therefore counts the motions. Each column of the matrix is one supported dof, with its
+        # displacement in the 6 motions. A combination of the motions that moves no supported
+        # dof is free, so without a free motion the rank is exactly 6. The scripts themselves
+        # run here for 2 iterations only.
+        for name in ("02_sliding_support", "03_with_acceleration")
+            path = joinpath(@__DIR__, "Examples", "$name.jl")
+            script = replace(read(path, String), r"max_iterations = \d+" => "max_iterations = 2")
+            example = Module()
+            mktempdir() do directory
+                cd(directory) do
+                    redirect_stdout(() -> include_string(example, script, path), devnull)
+                end
+            end
+            value(variable) = Base.invokelatest(getfield, example, variable)
+            @test value(:results).iterations == 2
+
+            # Direction and node of each dof
+            supported_dofs = Set{Int}()
+            for handler in (:ch_sliding, :ch_support, :ch_z_fix)
+                union!(supported_dofs, value(handler).prescribed_dofs)
+            end
+            motions = Vector{Float64}[]
+            for (node, dofs) in get_node_dofs(value(:dh)), direction = 1:3
+                dofs[direction] in supported_dofs || continue
+                x = value(:grid).nodes[node].x
+                translation = [Float64(direction == i) for i = 1:3]
+                rotation = [cross(Vec{3}(i -> Float64(i == axis)), x)[direction] for axis = 1:3]
+                push!(motions, vcat(translation, rotation))
+            end
+            @test length(motions) == 105 + 1 + 21
+            @test rank(reduce(hcat, motions)) == 6
+        end
+    end
+
+    @testset "Point load: nodes without an element" begin
+        # A node without an element has no dofs. GMSH stores such nodes, for example the center
+        # of an arc. The force is divided among the other nodes, so the force vector is the same
+        # as without this node, and the total force is 1 N.
+        mesh = generate_grid(Hexahedron, (3, 2, 2))
+        extra_node = Node(Vec((1.0, 0.1, 0.1)))
+        mesh = Grid(mesh.cells, vcat(mesh.nodes, [extra_node]))
+        mesh_dh, _ = redirect_stdout(() -> setup_problem(mesh), devnull)
+        selected_nodes = select_nodes(mesh, x -> x[1] > 1 - 1e-6)
+        @test getnnodes(mesh) in selected_nodes
+        element_nodes = setdiff(selected_nodes, getnnodes(mesh))
+
+        expected = zeros(ndofs(mesh_dh))
+        @test_logs apply_force!(expected, mesh_dh, element_nodes, [0.0, -1.0, 0.0])
+        force = zeros(ndofs(mesh_dh))
+        @test_logs (:warn, r"1 of 10 nodes") apply_force!(
+            force,
+            mesh_dh,
+            selected_nodes,
+            [0.0, -1.0, 0.0],
+        )
+        @test force == expected
+        @test isapprox(sum(force), -1.0; atol = 1e-12)
+
+        # Without a node of an element, there is nothing to load
+        no_element = [getnnodes(mesh)]
+        @test_throws ErrorException apply_force!(force, mesh_dh, no_element, [0.0, -1.0, 0.0])
+    end
+
+    @testset "VTU import: coordinates and element types" begin
+        # Each file is written from a known mesh of 3 × 2 × 2 hexahedra with the edge 1 mm, so
+        # the imported elements, nodes and sets are known exactly. All coordinates are small
+        # whole numbers, which Float32 stores without an error.
+        mesh = generate_grid(Hexahedron, (3, 2, 2), Vec((0.0, 0.0, 0.0)), Vec((3.0, 2.0, 2.0)))
+        coordinates = reduce(hcat, [collect(node.x) for node in mesh.nodes])
+        hexahedra =
+            [MeshCell(VTKCellTypes.VTK_HEXAHEDRON, collect(cell.nodes)) for cell in mesh.cells]
+        surface = [
+            MeshCell(VTKCellTypes.VTK_QUAD, collect(Ferrite.facets(cell)[1])) for
+            cell in mesh.cells[1:4]
+        ]
+        # The corner of an element as a tetrahedron, and one half of it as a wedge
+        tetrahedron = MeshCell(VTKCellTypes.VTK_TETRA, collect(mesh.cells[12].nodes[[1, 2, 4, 5]]))
+        wedge =
+            MeshCell(VTKCellTypes.VTK_WEDGE, collect(mesh.cells[12].nodes[[1, 2, 4, 5, 6, 8]]))
+
+        # Write the elements to a VTU file and import it
+        function import_elements(elements; number_type = Float64, entity_ids = Int[])
+            return mktempdir() do directory
+                path = joinpath(directory, "mesh")
+                vtk_grid(path, number_type.(coordinates), elements) do vtk
+                    isempty(entity_ids) || (vtk["CellEntityIds"] = entity_ids)
+                end
+                redirect_stdout(() -> import_mesh(path * ".vtu"), devnull)
+            end
+        end
+
+        # Coordinates in Float32: the grid is the same as with Float64
+        for number_type in (Float64, Float32)
+            imported = @test_logs import_elements(hexahedra; number_type = number_type)
+            @test imported.cells == mesh.cells
+            @test imported.nodes == mesh.nodes
+            @test eltype(imported.nodes[1].x) == Float64
+        end
+
+        # Surface elements in front of the volume elements: only the hexahedra form the grid, and
+        # the numbers in the cell sets are the numbers in the grid
+        entity_ids = vcat(fill(7, 4), fill(1, 5), fill(2, 7))
+        imported = @test_logs (:warn, r"4 elements of a lower dimension") import_elements(
+            vcat(surface, hexahedra);
+            entity_ids = entity_ids,
+        )
+        @test imported.cells == mesh.cells
+        @test sort(collect(keys(imported.cellsets))) == ["cellset_1", "cellset_2"]
+        @test sort(collect(getcellset(imported, "cellset_1"))) == 1:5
+        @test sort(collect(getcellset(imported, "cellset_2"))) == 6:12
+
+        # Two types of volume elements, and a type that the package does not have
+        @test_throws r"VTK types 10, 12" import_elements(vcat(hexahedra[1:11], [tetrahedron]))
+        @test_throws r"VTK types 12, 13" import_elements(vcat(hexahedra[1:11], [wedge]))
+        @test_throws r"VTK types 13" import_elements([wedge])
+    end
+
+    @testset "GMSH import: check of the element types" begin
+        # The check accepts a grid of one type and refuses two types and wedges
+        check_cell_types = EasySIMP.MeshImport.check_cell_types
+        mesh = generate_grid(Hexahedron, (2, 1, 1))
+        corner = Tetrahedron(mesh.cells[2].nodes[[1, 2, 4, 5]])
+        @test check_cell_types(mesh) === nothing
+        @test check_cell_types(generate_grid(Tetrahedron, (1, 1, 1))) === nothing
+        mixed_cells = Ferrite.AbstractCell[mesh.cells[1], corner]
+        @test_throws r"Hexahedron, Tetrahedron" check_cell_types(Grid(mixed_cells, mesh.nodes))
+        @test_throws r"Wedge" check_cell_types(generate_grid(Wedge, (1, 1, 1)))
+    end
+
+    @testset "File names of the tolerance checkpoints" begin
+        # Whole percents have two digits. Each of the other values has its own name.
+        labels = EasySIMP.Optimization.checkpoint_label.([0.16, 0.05, 0.01, 0.015, 0.005, 0.001])
+        @test labels == ["16", "05", "01", "1_5", "0_5", "0_1"]
+    end
+
+    @testset "Version and docstrings" begin
+        # The constant follows Project.toml. Every exported name has a docstring, Julia lists the
+        # names without one since the version 1.11.
+        project = TOML.parsefile(joinpath(@__DIR__, "..", "Project.toml"))
+        @test EasySIMP.VERSION == VersionNumber(project["version"])
+        if isdefined(Docs, :undocumented_names)
+            @test isempty(Docs.undocumented_names(EasySIMP))
         end
     end
 end

@@ -27,6 +27,7 @@
 # Boundary Conditions:
 #   - Sliding support: Left face (x=0) - U1=0 only (can slide in Y,Z)
 #   - Point support: Right end (x=60, y=0, z=2) - U2=0 only
+#   - Z support: Line x=0, z=2 - U3=0 only (prevents rigid body motion)
 #   - Point load: Top left (x=0, y=20, z=2) - F = [0, -1000, 0] N
 #   - Body force: 6 m/s² acceleration in Y direction (distributed)
 #
@@ -97,6 +98,12 @@ if isempty(support_nodes)
 end
 println("  ✓ Support nodes: $(length(support_nodes))")
 
+# Support in Z: the line x = 0, z = 2 in the middle of the thickness. The two supports above
+# leave the motion along Z and the rotation about X free, and the stiffness matrix would then
+# be singular. The model is symmetric about the plane z = 2, so this support carries no force.
+z_fix_nodes = select_nodes(grid, x -> abs(x[1]) < 1e-3 && abs(x[3] - 2.0) < 1e-3)
+println("  ✓ Z-fix nodes: $(length(z_fix_nodes)) (prevent rigid body motion)")
+
 # Force application: top left
 force_nodes = select_nodes_by_circle(grid, [0.0, 20.0, 2.0], [1.0, 0.0, 0.0], 1.0)
 if isempty(force_nodes)
@@ -117,6 +124,7 @@ println("  ✓ Force nodes: $(length(force_nodes))")
 # Apply boundary conditions
 ch_sliding = create_constraint_handler(dh, sliding_nodes, [1])
 ch_support = create_constraint_handler(dh, support_nodes, [2])
+ch_z_fix = create_constraint_handler(dh, z_fix_nodes, [3])
 
 println("  ✓ Point force: 1000 N")
 
@@ -164,7 +172,7 @@ results = simp_optimize(
     dh,
     cellvalues,
     [PointLoad(dh, collect(force_nodes), [0.0, -1000.0, 0.0])],
-    [ch_sliding, ch_support],
+    [ch_sliding, ch_support, ch_z_fix],
     opt_params,
     acceleration_data,  # Add acceleration
 )

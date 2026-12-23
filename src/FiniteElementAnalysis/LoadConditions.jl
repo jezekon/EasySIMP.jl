@@ -27,7 +27,8 @@ abstract type AbstractLoadCondition end
 """
     PointLoad
 
-Constant point force distributed equally across specified nodes.
+Constant point force distributed equally across specified nodes. Nodes without an element are
+left out with a warning, see `apply_force!`.
 
 # Fields
 - `dh::DofHandler`: Degree of freedom handler

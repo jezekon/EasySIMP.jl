@@ -10,7 +10,6 @@ Parameters:
 - `force_nodes`: Set of node IDs with applied forces
 - `output_file`: Path to the output file (without extension)
 """
-
 function export_boundary_conditions(
     grid::Ferrite.Grid,
     fixed_nodes::Set{Int},

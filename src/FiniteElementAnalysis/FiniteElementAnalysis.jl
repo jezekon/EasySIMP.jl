@@ -129,22 +129,25 @@ end
 # =============================================================================
 
 """
-    setup_problem(grid::Grid, interpolation_order::Int=1)
+    setup_problem(grid::Grid)
 
 Set up the finite element problem for the given grid: a vector displacement field
-of Lagrange elements on the cell type of the grid (tetrahedra or hexahedra).
+of linear Lagrange elements on the cell type of the grid (tetrahedra or hexahedra).
 `simp_optimize` allocates its own stiffness matrix and force vector.
+
+# Arguments
+- `grid`: Computational mesh, from `generate_grid` of Ferrite or from `import_mesh`
 
 # Returns
 - `dh`: DofHandler
 - `cellvalues`: CellValues for interpolation and integration
 """
-function setup_problem(grid::Grid, interpolation_order::Int = 1)
+function setup_problem(grid::Grid)
     dim = 3
 
     refshape = getrefshape(getcelltype(grid))
     println("Setting up problem with $(nameof(getcelltype(grid))) elements")
-    ip = Lagrange{refshape,interpolation_order}()^dim
+    ip = Lagrange{refshape,1}()^dim
     qr = QuadratureRule{refshape}(2)
 
     cellvalues = CellValues(qr, ip)
@@ -326,12 +329,14 @@ end
 """
     apply_force!(f, dh, nodes, force_vector)
 
-Apply a force distributed equally across specified nodes.
+Apply a force distributed equally across specified nodes. A node without an element has no
+dofs and carries no force, for example the center of an arc in a GMSH mesh. Such nodes are left
+out with a warning, so the total force is always `force_vector`.
 
 # Arguments
 - `f`: Global force vector (modified in-place)
 - `dh`: DofHandler
-- `nodes`: Array or Set of node IDs
+- `nodes`: Array or Set of node IDs, at least one must belong to an element
 - `force_vector`: Force vector [Fx, Fy, Fz] in Newtons
 """
 function apply_force!(f, dh, nodes, force_vector)
@@ -339,17 +344,26 @@ function apply_force!(f, dh, nodes, force_vector)
         error("No nodes provided for force application.")
     end
 
+    # Leave out the nodes without an element
     node_to_dofs = get_node_dofs(dh)
-    force_per_node = force_vector ./ length(nodes)
+    loaded_nodes = [node_id for node_id in nodes if haskey(node_to_dofs, node_id)]
+    if isempty(loaded_nodes)
+        error("No node for force application belongs to an element.")
+    end
+    if length(loaded_nodes) < length(nodes)
+        @warn "$(length(nodes) - length(loaded_nodes)) of $(length(nodes)) nodes for force " *
+              "application belong to no element. The force is divided among the other nodes."
+    end
 
-    for node_id in nodes
-        if haskey(node_to_dofs, node_id)
-            dofs = node_to_dofs[node_id]
+    # Divide the force among the other nodes
+    force_per_node = force_vector ./ length(loaded_nodes)
 
-            for (i, component) in enumerate(force_per_node)
-                if i <= length(dofs)
-                    f[dofs[i]] += component
-                end
+    for node_id in loaded_nodes
+        dofs = node_to_dofs[node_id]
+
+        for (i, component) in enumerate(force_per_node)
+            if i <= length(dofs)
+                f[dofs[i]] += component
             end
         end
     end

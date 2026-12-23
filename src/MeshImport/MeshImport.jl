@@ -5,11 +5,112 @@ using FerriteGmsh  # Required for parsing GMSH (.msh) files
 using ReadVTK      # Required for parsing VTK XML formats (.vtu files)
 export import_mesh
 
+# Element types of a VTU file that a Ferrite grid can take, by their VTK number
+const FERRITE_CELL_TYPES = Dict(
+    3 => Ferrite.Line,
+    5 => Ferrite.Triangle,
+    9 => Ferrite.Quadrilateral,
+    10 => Ferrite.Tetrahedron,
+    12 => Ferrite.Hexahedron,
+)
+
+# VTK numbers of the points, the lines and the surface elements, linear and of a higher order.
+# Every other number is a volume element.
+const VTK_POINTS = (1, 2)
+const VTK_LINES = (3, 4, 21, 35, 68)
+const VTK_SURFACES = (5, 6, 7, 8, 9, 22, 23, 28, 30, 34, 36, 69, 70)
+
+"""
+    vtk_dimension(vtk_type) -> Int
+
+Dimension of an element type of VTK: 0 for a point, 1 for a line, 2 for a surface element and
+3 for a volume element.
+
+# Arguments
+- `vtk_type`: VTK number of the element type
+
+# Returns
+- The dimension
+"""
+function vtk_dimension(vtk_type)
+    vtk_type in VTK_POINTS && return 0
+    vtk_type in VTK_LINES && return 1
+    vtk_type in VTK_SURFACES && return 2
+    return 3
+end
+
+"""
+    select_vtk_type(vtk_types) -> Int
+
+Select the element type of a VTU file that forms the grid. A grid has one element type.
+1. The elements with the highest dimension form the grid. A mesh of volume elements often comes
+   with the elements of its surface. They are left out with a warning.
+2. The elements of the grid must have one type, and it must be a type that Ferrite can take.
+   Otherwise, a part of the mesh would be missing, so the function gives an error.
+
+# Arguments
+- `vtk_types`: VTK number of the type of each element in the file
+
+# Returns
+- VTK number of the type of the grid
+"""
+function select_vtk_type(vtk_types)
+    # 1. Elements with the highest dimension
+    dimension = maximum(vtk_dimension, vtk_types)
+    grid_types = sort(unique(filter(type -> vtk_dimension(type) == dimension, vtk_types)))
+    left_out = count(type -> vtk_dimension(type) < dimension, vtk_types)
+    if left_out > 0
+        @warn "$left_out elements of a lower dimension (for example of the surface) are left out."
+    end
+
+    # 2. One type that Ferrite can take
+    if length(grid_types) > 1 || !haskey(FERRITE_CELL_TYPES, only(grid_types))
+        error(
+            "The mesh has elements of the VTK types $(join(grid_types, ", ")). It must have " *
+            "one type only, tetrahedra (10) or hexahedra (12).",
+        )
+    end
+
+    return only(grid_types)
+end
+
+"""
+    check_cell_types(grid)
+
+Check that a grid from a GMSH file has one element type, and that a volume mesh has linear
+tetrahedra or hexahedra. Any other grid gives an error.
+
+# Arguments
+- `grid`: Ferrite Grid object
+
+# Returns
+- `nothing`
+"""
+function check_cell_types(grid)
+    # Types of the elements, a volume element has the reference dimension 3
+    cell_types = unique(typeof.(Ferrite.getcells(grid)))
+    supported = (Ferrite.Tetrahedron, Ferrite.Hexahedron)
+    is_volume_mesh = any(type -> Ferrite.getrefdim(type) == 3, cell_types)
+    if length(cell_types) > 1 || (is_volume_mesh && !(only(cell_types) in supported))
+        error(
+            "The mesh has elements of the types $(join(nameof.(cell_types), ", ")). It must " *
+            "have one type only, Tetrahedron or Hexahedron.",
+        )
+    end
+    return nothing
+end
+
 """
     import_mesh(mesh_file::String)
 
 Imports a mesh file and returns the Ferrite Grid object.
 Currently supports GMSH (.msh) and VTK XML UnstructuredGrid (.vtu) files.
+
+The mesh must have one type of volume elements, linear tetrahedra or hexahedra. Two types or
+another type give an error. Surface elements next to the volume elements are left out.
+
+If a VTU file has the cell data `CellEntityIds`, `element_ids`, `gmsh:physical` or `ElementId`,
+the elements with the value 1 form the cell set `cellset_1` of the grid, and so on.
 
 Parameters:
 - `mesh_file`: Path to the mesh file (.msh or .vtu)
@@ -26,6 +127,7 @@ function import_mesh(mesh_file::String)
 
         # Import the GMSH .msh file using FerriteGmsh
         grid = FerriteGmsh.togrid(mesh_file)
+        check_cell_types(grid)
 
     elseif ext == ".vtu"
         println("Importing VTU mesh from $mesh_file...")
@@ -39,8 +141,9 @@ function import_mesh(mesh_file::String)
         # Extract cells
         vtk_cells = ReadVTK.get_cells(vtk_file)
 
-        # Create Ferrite nodes from points (transpose to iterate over columns)
-        nodes = [Ferrite.Node(Vec{3}(points[:, i])) for i = 1:size(points, 2)]
+        # Create Ferrite nodes from points (transpose to iterate over columns). The file can
+        # have the coordinates in Float32, the package computes in Float64.
+        nodes = [Ferrite.Node(Vec{3}(Float64.(points[:, i]))) for i = 1:size(points, 2)]
 
         # Process connectivity, offsets, and types from vtk_cells
         connectivity = vtk_cells.connectivity
@@ -50,75 +153,17 @@ function import_mesh(mesh_file::String)
         # Create start offsets for cell connectivity indexing
         start_indices = vcat(1, offsets[1:(end-1)] .+ 1)
 
-        # Group cells by type to create homogeneous grids
-        tetrahedron_cells = Ferrite.Tetrahedron[]
-        hexahedron_cells = Ferrite.Hexahedron[]
-        triangle_cells = Ferrite.Triangle[]
-        quadrilateral_cells = Ferrite.Quadrilateral[]
-        line_cells = Ferrite.Line[]
-
-        # Keep track of the dominant cell type
-        cell_counts = Dict{Int,Int}()
-
-        for i = 1:length(types)
-            # Get connectivity indices for this cell
-            conn_indices = start_indices[i]:offsets[i]
-            cell_conn = connectivity[conn_indices]
-
-            # Update cell type count
-            vtk_type = types[i]
-            cell_counts[vtk_type] = get(cell_counts, vtk_type, 0) + 1
-
-            # VTK_TETRA = 10
-            if vtk_type == 10
-                push!(tetrahedron_cells, Ferrite.Tetrahedron(Tuple(cell_conn)))
-                # VTK_HEXAHEDRON = 12
-            elseif vtk_type == 12
-                push!(hexahedron_cells, Ferrite.Hexahedron(Tuple(cell_conn)))
-                # VTK_TRIANGLE = 5
-            elseif vtk_type == 5
-                push!(triangle_cells, Ferrite.Triangle(Tuple(cell_conn)))
-                # VTK_QUAD = 9
-            elseif vtk_type == 9
-                push!(quadrilateral_cells, Ferrite.Quadrilateral(Tuple(cell_conn)))
-                # VTK_LINE = 3
-            elseif vtk_type == 3
-                push!(line_cells, Ferrite.Line(Tuple(cell_conn)))
-            else
-                @warn "Unsupported VTK cell type: $vtk_type, skipping"
-            end
-        end
-
-        # Create a grid with the most common cell type
-        if !isempty(cell_counts)
-            dominant_type = argmax(cell_counts)
-            println("  Dominant cell type: $dominant_type")
-
-            if dominant_type == 10 && !isempty(tetrahedron_cells)
-                grid = Ferrite.Grid(tetrahedron_cells, nodes)
-                println(
-                    "  Created grid with $(length(tetrahedron_cells)) Tetrahedron cells",
-                )
-            elseif dominant_type == 12 && !isempty(hexahedron_cells)
-                grid = Ferrite.Grid(hexahedron_cells, nodes)
-                println("  Created grid with $(length(hexahedron_cells)) Hexahedron cells")
-            elseif dominant_type == 5 && !isempty(triangle_cells)
-                grid = Ferrite.Grid(triangle_cells, nodes)
-                println("  Created grid with $(length(triangle_cells)) Triangle cells")
-            elseif dominant_type == 9 && !isempty(quadrilateral_cells)
-                grid = Ferrite.Grid(quadrilateral_cells, nodes)
-                println(
-                    "  Created grid with $(length(quadrilateral_cells)) Quadrilateral cells",
-                )
-            elseif dominant_type == 3 && !isempty(line_cells)
-                grid = Ferrite.Grid(line_cells, nodes)
-                println("  Created grid with $(length(line_cells)) Line cells")
-            else
-                error("No supported cell types found in the mesh")
-            end
-        else
+        if isempty(types)
             error("No cells found in the mesh")
         end
+
+        # Take the elements of one type, in the order of the file
+        vtk_type = select_vtk_type(types)
+        cell_type = FERRITE_CELL_TYPES[vtk_type]
+        file_numbers = findall(==(vtk_type), types)
+        cells = [cell_type(Tuple(connectivity[start_indices[i]:offsets[i]])) for i in file_numbers]
+        grid = Ferrite.Grid(cells, nodes)
+        println("  Created grid with $(length(cells)) $(nameof(cell_type)) cells")
 
         # Try to import cell data if present. Files without a CellData section
         # (e.g. stul14.vtu) have no cell sets; reading the section would fail.
@@ -133,7 +178,9 @@ function import_mesh(mesh_file::String)
 
                 for name in potential_cellset_names
                     if name in ReadVTK.keys(cell_data)
-                        entity_ids_array = ReadVTK.get_data(cell_data[name])
+                        # The data of the elements that are in the grid. The position in
+                        # this array is the number of the element in the grid.
+                        entity_ids_array = ReadVTK.get_data(cell_data[name])[file_numbers]
                         unique_ids = unique(entity_ids_array)
 
                         for id in unique_ids
