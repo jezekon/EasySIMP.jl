@@ -731,8 +731,8 @@ Check the nodes in the region of the solid elements.
 2. A number that is not in the mesh gives an error, and so do nodes without any solid element.
 3. Only the nodes of the solid elements are kept. SIMP keeps an element solid when its center
    lies in the region, so the region can have nodes of other elements only.
-4. Solid elements without solid nodes give a message, because a shape optimization cannot read
-   the result files of such a run.
+4. Solid elements without any solid node give a message. A shape optimization keeps nodes, so it
+   can remove the material of these elements.
 
 # Arguments
 - `solid_nodes`: Node numbers, for example from `select_nodes`
@@ -762,11 +762,13 @@ function check_solid_nodes(solid_nodes, solid_elements, grid::Grid)
     nodes_of_elements = Set(n for e in solid_elements for n in getcells(grid, e).nodes)
     filter!(in(nodes_of_elements), checked_nodes)
 
-    # 4. Solid elements without solid nodes
-    if !isempty(solid_elements) && isempty(checked_nodes)
+    # 4. The solid elements without any solid node
+    is_solid_node = Set(checked_nodes)
+    n_without = count(e -> !any(in(is_solid_node), getcells(grid, e).nodes), solid_elements)
+    if n_without > 0
         print_info(
-            "solid_elements has no solid_nodes. The result files are complete for a shape " *
-            "optimization only with solid_nodes.",
+            "$n_without of $(length(solid_elements)) solid elements have no node in " *
+            "solid_nodes. A shape optimization of the result files needs these nodes.",
         )
     end
     return checked_nodes

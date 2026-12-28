@@ -14,6 +14,9 @@
 # The mesh has 2 × 2 × 2 elements, so each of the two faces has 4 element faces. The file has 8
 # faces. Four of them have fixed = (1, 1, 1) and force = (0, 0, 0), and the other four have
 # fixed = (0, 0, 0) and force = (0, 0, -0.5).
+#
+# The field `force` is the resultant on the face. A traction that changes inside a face loses its
+# distribution there, and a face with the resultant 0 has no load in the file.
 
 """
     ProblemData
@@ -37,12 +40,12 @@ end
 The name of the file with the supports and the loads, without the ending `.vtu`.
 
 # Arguments
-- `filename`: Name of the file with the densities, without the ending
+- `filename`: Name of the file with the densities, with or without the ending
 
 # Returns
-- `String`: for example "final_boundary" for "final"
+- `String`: for example "final_boundary" for "final" and for "final.vtu"
 """
-boundary_file_name(filename) = "$(filename)_boundary"
+boundary_file_name(filename) = chopsuffix(filename, ".vtu") * "_boundary"
 
 """
     support_cells(grid, support, node_to_dofs) -> (cells, fixed)

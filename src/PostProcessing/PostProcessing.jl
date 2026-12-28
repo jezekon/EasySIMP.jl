@@ -84,6 +84,9 @@ the data of the problem.
 # Arguments
 - `results_data`: ResultsData, see `create_results_data`
 - `filename_base`: Name of the files, without the ending
+
+# Returns
+- nothing
 """
 function export_results_vtu(results_data::ResultsData, filename_base::String)
     print_info("Exporting results to VTU format...")
@@ -96,6 +99,7 @@ function export_results_vtu(results_data::ResultsData, filename_base::String)
     problem === nothing ||
         export_problem_boundary(problem, grid, dh, boundary_file_name(filename_base))
     print_success("VTU export completed: $(filename_base).vtu")
+    return nothing
 end
 
 """

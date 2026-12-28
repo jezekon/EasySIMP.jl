@@ -184,6 +184,8 @@ end
                 add!(support, Dirichlet(:u, edge, (x, t) -> [0.0, 0.0], [2, 3]))
                 close!(support)
                 update!(support, 0.0)
+                # Another support with u_y = 0 on the face y = 0 (8 squares)
+                supports = [support, create_constraint_handler(d, nodes(x -> x[2] == 0), [2])]
                 # The force 1 on the face x = 4 (4 squares), the traction (0, z, 0) on the face
                 # y = 2 (8 squares), and the force 2 in two nodes
                 loads = [
@@ -214,7 +216,7 @@ end
                     d,
                     cv,
                     loads,
-                    [support],
+                    supports,
                     parameters,
                     ([0.0, 0.0, -10.0], 0.1);
                     solid_elements = select_elements(g, in_region),
@@ -245,14 +247,21 @@ end
             cells = [cell.connectivity for cell in vtk_cells]
             is_support = vec(any(==(1), fixed; dims = 1))
             is_point = length.(cells) .== 1
-            @test count(is_support .& .!is_point) == 4 * faces_per_square
+            @test count(is_support .& .!is_point) == (4 + 8) * faces_per_square
             @test count(is_support .& is_point) == 3
             dofs = get_node_dofs(d)
             dofs_in_file = Set(
                 dofs[n][i] for (k, cell) in enumerate(cells) for n in cell for i = 1:3 if
                 fixed[i, k] == 1
             )
-            @test dofs_in_file == Set(only(results.problem.supports).prescribed_dofs)
+            prescribed_dofs = (support.prescribed_dofs for support in results.problem.supports)
+            @test dofs_in_file == Set(Iterators.flatten(prescribed_dofs))
+
+            # Both files have the nodes of the mesh
+            for name in ("final.vtu", "final_boundary.vtu")
+                points = ReadVTK.get_points(ReadVTK.VTKFile(joinpath(folder, name)))
+                @test points == reduce(hcat, [collect(node.x) for node in g.nodes])
+            end
 
             # The loads: 12 squares and 2 nodes. On the face y = 2, the traction z gives 1/2 on each
             # lower square and 3/2 on each upper one.
@@ -286,9 +295,15 @@ end
         end
         @test !isfile("$file.vtu")
 
+        # The name of the second file does not depend on the ending of the given name
+        boundary_file_name = EasySIMP.PostProcessing.boundary_file_name
+        @test boundary_file_name("final") == boundary_file_name("final.vtu") == "final_boundary"
+
         # Wrong solid nodes: outside of the mesh, and without solid elements
         check_solid_nodes = EasySIMP.Optimization.check_solid_nodes
-        @test_throws "the mesh has the nodes 1 to" check_solid_nodes([0], [1], grid)
+        for node in (0, getnnodes(grid) + 1)
+            @test_throws "the mesh has the nodes 1 to" check_solid_nodes([node], [1], grid)
+        end
         @test_throws "needs solid_elements" check_solid_nodes([1], Int[], grid)
     end
 
