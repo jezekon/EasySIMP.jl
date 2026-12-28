@@ -35,19 +35,6 @@ struct ProblemData
 end
 
 """
-    boundary_file_name(filename) -> String
-
-The name of the file with the supports and the loads, without the ending `.vtu`.
-
-# Arguments
-- `filename`: Name of the file with the densities, with or without the ending
-
-# Returns
-- `String`: for example "final_boundary" for "final" and for "final.vtu"
-"""
-boundary_file_name(filename) = chopsuffix(filename, ".vtu") * "_boundary"
-
-"""
     support_cells(grid, support, node_to_dofs) -> (cells, fixed)
 
 The faces and the single nodes of one support.

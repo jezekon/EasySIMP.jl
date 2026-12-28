@@ -69,7 +69,7 @@ julia --project=. test/Examples/01_basic_cantilever.jl
 `export_results_vtu(results_data, "final")` writes two files:
 
 - `final.vtu`: the mesh, the densities and the solution. It also has Young's modulus, Poisson's ratio, the filter radius, the body force and the solid region.
-- `final_boundary.vtu`: the faces with a support or a load. The field `fixed` has the fixed components of the displacement, and `force` has the force on the face. A support or a load in a single node is a point.
+- `final_boundary.vtu`: the faces with a support or a load. The field `fixed` has the fixed components of the displacement, and `force` has the force on the face. A support or a load in a single node is a point. The file is not written when a support prescribes a displacement other than 0.
 
 A shape optimization can start from these two files, without another definition of the problem. It needs each load on faces (`SurfaceTractionLoad`, not `PointLoad`) and the nodes of a solid region (`solid_nodes`, see below). The file has only the resultant on each face, so a traction that changes inside a face becomes uniform there.
 

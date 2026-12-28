@@ -83,13 +83,14 @@ the data of the problem.
 
 # Arguments
 - `results_data`: ResultsData, see `create_results_data`
-- `filename_base`: Name of the files, without the ending
+- `filename_base`: Name of the files, with or without the ending `.vtu`
 
 # Returns
 - nothing
 """
 function export_results_vtu(results_data::ResultsData, filename_base::String)
     print_info("Exporting results to VTU format...")
+    filename_base = String(chopsuffix(filename_base, ".vtu"))
 
     # 1. The densities and the solution
     export_main_results(results_data, filename_base)
@@ -97,7 +98,7 @@ function export_results_vtu(results_data::ResultsData, filename_base::String)
     # 2. The supports and the loads
     (; problem, grid, dh) = results_data
     problem === nothing ||
-        export_problem_boundary(problem, grid, dh, boundary_file_name(filename_base))
+        export_problem_boundary(problem, grid, dh, "$(filename_base)_boundary")
     print_success("VTU export completed: $(filename_base).vtu")
     return nothing
 end
