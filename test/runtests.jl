@@ -164,6 +164,37 @@ end
         @test isapprox(nodal_displacements[2, tip], -30.3592; atol = 1e-4)
     end
 
+    @testset "VTU fields of the elements and of the nodes" begin
+        # A box of 2 × 2 × 3 cubes with 6 tetrahedra each has 72 elements and 3 × 3 × 4 = 36 nodes.
+        # The length of a field does not tell here where it belongs, because 72 is a multiple of 36.
+        g = generate_grid(Tetrahedron, (2, 2, 3))
+        file = joinpath(mktempdir(), "final")
+        densities = collect(1:getncells(g)) ./ getncells(g)
+        redirect_stdout(devnull) do
+            d, cv = setup_problem(g)
+            no_stress = zero(SymmetricTensor{2,3})
+            stress_tensors = Dict(e => fill(no_stress, getnquadpoints(cv)) for e = 1:getncells(g))
+            results_data = ResultsData(
+                g, d, cv, densities, zeros(ndofs(d)), zeros(getncells(g)), stress_tensors, 0.0, 1.0,
+                0, true, Float64[], Float64[],
+            )
+            export_results_vtu(results_data, file)
+        end
+        vtk = ReadVTK.VTKFile("$file.vtu")
+        cell_data, point_data = ReadVTK.get_cell_data(vtk), ReadVTK.get_point_data(vtk)
+        @test Set(keys(cell_data)) == Set(["density", "von_mises_stress", "element_energy"])
+        @test Set(keys(point_data)) == Set(["displacement", "displacement_magnitude"])
+        @test ReadVTK.get_data(cell_data["density"]) == densities
+
+        # The file with the marked faces: a box of 1 × 2 × 3 cubes has 2 × 3 × 4 = 24 nodes, and its
+        # two ends in x have 2 × 6 squares, so 24 triangles
+        g = generate_grid(Tetrahedron, (1, 2, 3))
+        ends = (select_nodes(g, x -> x[1] < 0), select_nodes(g, x -> x[1] > 0))
+        redirect_stdout(() -> export_boundary_conditions(g, ends..., file), devnull)
+        boundary_type = ReadVTK.get_cell_data(ReadVTK.VTKFile("$file.vtu"))["boundary_type"]
+        @test sort(ReadVTK.get_data(boundary_type)) == [fill(1, 12); fill(2, 12)]
+    end
+
     @testset "Problem in the result files" begin
         # A box 4 × 2 × 2 of unit cubes. The numbers of the faces and the forces follow from the
         # geometry. A tetrahedral mesh has two triangles in each square.
