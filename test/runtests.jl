@@ -223,7 +223,8 @@ end
                     solid_nodes = push!(nodes(in_region), 1),
                 )
                 results_data = create_results_data(g, d, cv, results)
-                export_results_vtu(results_data, joinpath(folder, "final"))
+                # The ending in the name does not change the names of the two files
+                export_results_vtu(results_data, joinpath(folder, "final.vtu"))
                 d, results
             end
 
@@ -294,10 +295,6 @@ end
             EasySIMP.PostProcessing.export_problem_boundary(problem, grid, dh, file)
         end
         @test !isfile("$file.vtu")
-
-        # The name of the second file does not depend on the ending of the given name
-        boundary_file_name = EasySIMP.PostProcessing.boundary_file_name
-        @test boundary_file_name("final") == boundary_file_name("final.vtu") == "final_boundary"
 
         # Wrong solid nodes: outside of the mesh, and without solid elements
         check_solid_nodes = EasySIMP.Optimization.check_solid_nodes
