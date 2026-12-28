@@ -90,7 +90,7 @@ function export_boundary_conditions(
 
     # Create VTK file with boundary elements
     vtk_grid(output_file, coords, vtk_cells) do vtk
-        vtk["boundary_type"] = bc_types
+        vtk["boundary_type", VTKCellData()] = bc_types
     end
 
     println("Boundary conditions successfully exported to $(output_file).vtu")

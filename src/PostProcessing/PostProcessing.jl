@@ -138,19 +138,21 @@ function export_main_results(results_data::ResultsData, filename::String)
     points = mesh_points(grid)
     cells = create_vtk_cells(grid)
 
+    # Each field says whether it belongs to the elements or to the nodes. Otherwise WriteVTK guesses
+    # it from the length, and takes the nodes when the number of elements is a multiple of theirs.
     vtk_grid(filename, points, cells) do vtk
-        vtk["density"] = results_data.densities
-        vtk["von_mises_stress"] = results_data.von_mises_stress
+        vtk["density", VTKCellData()] = results_data.densities
+        vtk["von_mises_stress", VTKCellData()] = results_data.von_mises_stress
 
         element_energy = calculate_element_energy(results_data)
-        vtk["element_energy"] = element_energy
+        vtk["element_energy", VTKCellData()] = element_energy
 
         nodal_displacements = extract_nodal_displacements(results_data)
-        vtk["displacement"] = nodal_displacements
+        vtk["displacement", VTKPointData()] = nodal_displacements
 
         displacement_magnitude =
             [norm(nodal_displacements[:, i]) for i = 1:size(nodal_displacements, 2)]
-        vtk["displacement_magnitude"] = displacement_magnitude
+        vtk["displacement_magnitude", VTKPointData()] = displacement_magnitude
 
         vtk["energy", VTKFieldData()] = results_data.energy
         vtk["volume_fraction", VTKFieldData()] = results_data.volume_fraction
