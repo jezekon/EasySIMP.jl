@@ -455,6 +455,24 @@ numbering (`Ferrite.facets`), which `reinit!` of FacetValues expects.
 - `Vector{Tuple{Int,Int}}`: (cell_id, local_face_id) pairs, in cell order
 """
 function get_boundary_facets(grid::Grid, nodes::Set{Int})
+    boundary_facets = find_boundary_facets(grid, nodes)
+    println("Found $(length(boundary_facets)) boundary facets")
+    return boundary_facets
+end
+
+"""
+    find_boundary_facets(grid, nodes)
+
+The search of `get_boundary_facets` without its message.
+
+# Arguments
+- `grid`: Computational mesh
+- `nodes`: Set of node IDs
+
+# Returns
+- `Vector{Tuple{Int,Int}}`: (cell_id, local_face_id) pairs, in cell order
+"""
+function find_boundary_facets(grid::Grid, nodes::Set{Int})
     candidate_facets = Tuple{Int,Int}[]
     face_cell_count = Dict{Vector{Int},Int}()  # sorted face nodes -> number of cells
 
@@ -469,13 +487,10 @@ function get_boundary_facets(grid::Grid, nodes::Set{Int})
     end
 
     # A face shared by two cells lies inside the mesh
-    boundary_facets = filter(candidate_facets) do (cell_id, local_face_id)
+    return filter(candidate_facets) do (cell_id, local_face_id)
         face_nodes = Ferrite.facets(getcells(grid, cell_id))[local_face_id]
         return face_cell_count[sort!(collect(face_nodes))] == 1
     end
-
-    println("Found $(length(boundary_facets)) boundary facets")
-    return boundary_facets
 end
 
 """

@@ -2,6 +2,7 @@ using Test
 using TOML
 using Ferrite
 using WriteVTK
+import ReadVTK
 using LinearAlgebra
 using EasySIMP
 using EasySIMP.MeshImport
@@ -161,6 +162,149 @@ end
 
         tip = only(select_nodes(grid, x -> norm(x - Vec((60.0, 0.0, 2.0))) < 1e-6))
         @test isapprox(nodal_displacements[2, tip], -30.3592; atol = 1e-4)
+    end
+
+    @testset "Problem in the result files" begin
+        # A box 4 × 2 × 2 of unit cubes. The numbers of the faces and the forces follow from the
+        # geometry. A tetrahedral mesh has two triangles in each square.
+        cell_fields(file) = ReadVTK.get_cell_data(ReadVTK.VTKFile(file))
+        value(fields, name) = ReadVTK.get_data(fields[name])
+        for (cell_type, faces_per_square) in ((Hexahedron, 1), (Tetrahedron, 2))
+            g = generate_grid(cell_type, (4, 2, 2), Vec((0.0, 0.0, 0.0)), Vec((4.0, 2.0, 2.0)))
+            folder = mktempdir()
+            in_region = x -> x[1] > 3 && x[3] < 1
+            nodes(condition) = select_nodes(g, condition)
+            d, results = redirect_stdout(devnull) do
+                d, cv = setup_problem(g)
+                # One support with u_x = 0 on the face x = 0 (4 squares) and u_y = u_z = 0 in the 3
+                # nodes of its lower edge, which have no common face
+                support = ConstraintHandler(d)
+                face, edge = nodes(x -> x[1] == 0), nodes(x -> x[1] == 0 && x[3] == 0)
+                add!(support, Dirichlet(:u, face, (x, t) -> 0.0, 1))
+                add!(support, Dirichlet(:u, edge, (x, t) -> [0.0, 0.0], [2, 3]))
+                close!(support)
+                update!(support, 0.0)
+                # Another support with u_y = 0 on the face y = 0 (8 squares)
+                supports = [support, create_constraint_handler(d, nodes(x -> x[2] == 0), [2])]
+                # The force 1 on the face x = 4 (4 squares), the traction (0, z, 0) on the face
+                # y = 2 (8 squares), and the force 2 in two nodes
+                loads = [
+                    SurfaceTractionLoad(d, g, nodes(x -> x[1] > 4 - 1e-6), [0.0, 0.0, -1.0]),
+                    SurfaceTractionLoad(
+                        d,
+                        g,
+                        nodes(x -> x[2] > 2 - 1e-6),
+                        (x, y, z) -> [0.0, z, 0.0],
+                    ),
+                    PointLoad(
+                        d,
+                        collect(nodes(x -> x[1] == 4 && x[3] == 2 && x[2] != 1)),
+                        [0.0, 0.0, -2.0],
+                    ),
+                ]
+                parameters = OptimizationParameters(;
+                    E0 = 200.0,
+                    ν = 0.25,
+                    filter_radius = 1.5,
+                    max_iterations = 2,
+                    export_path = folder,
+                    export_interval = 2,
+                )
+                # The first node lies outside of the solid elements, so it is left out
+                results = simp_optimize(
+                    g,
+                    d,
+                    cv,
+                    loads,
+                    supports,
+                    parameters,
+                    ([0.0, 0.0, -10.0], 0.1);
+                    solid_elements = select_elements(g, in_region),
+                    solid_nodes = push!(nodes(in_region), 1),
+                )
+                results_data = create_results_data(g, d, cv, results)
+                export_results_vtu(results_data, joinpath(folder, "final"))
+                d, results
+            end
+
+            # The material, the filter, the body force and the solid region. The region has the
+            # centers of the elements with 3 < x < 4 and z < 1, and the nodes with x = 4 and z = 0.
+            vtk = ReadVTK.VTKFile(joinpath(folder, "final.vtu"))
+            fields = ReadVTK.get_field_data(vtk)
+            @test only(value(fields, "youngs_modulus")) == 200
+            @test only(value(fields, "poissons_ratio")) == 0.25
+            @test only(value(fields, "filter_radius")) == 1.5 * estimate_element_size(g)
+            @test vec(value(fields, "body_force")) == [0, 0, -1]
+            solid_elements = findall(==(1), value(cell_fields(vtk.filename), "solid_element"))
+            solid_nodes = findall(==(1), value(ReadVTK.get_point_data(vtk), "solid_node"))
+            @test solid_elements == select_elements(g, in_region)
+            @test Set(solid_nodes) == nodes(x -> x[1] == 4 && x[3] == 0)
+
+            # The supports: the faces and the nodes give the prescribed dofs again
+            file = joinpath(folder, "final_boundary.vtu")
+            fixed, force = value(cell_fields(file), "fixed"), value(cell_fields(file), "force")
+            vtk_cells = ReadVTK.to_meshcells(ReadVTK.get_cells(ReadVTK.VTKFile(file)))
+            cells = [cell.connectivity for cell in vtk_cells]
+            is_support = vec(any(==(1), fixed; dims = 1))
+            is_point = length.(cells) .== 1
+            @test count(is_support .& .!is_point) == (4 + 8) * faces_per_square
+            @test count(is_support .& is_point) == 3
+            dofs = get_node_dofs(d)
+            dofs_in_file = Set(
+                dofs[n][i] for (k, cell) in enumerate(cells) for n in cell for i = 1:3 if
+                fixed[i, k] == 1
+            )
+            prescribed_dofs = (support.prescribed_dofs for support in results.problem.supports)
+            @test dofs_in_file == Set(Iterators.flatten(prescribed_dofs))
+
+            # Both files have the nodes of the mesh
+            for name in ("final.vtu", "final_boundary.vtu")
+                points = ReadVTK.get_points(ReadVTK.VTKFile(joinpath(folder, name)))
+                @test points == reduce(hcat, [collect(node.x) for node in g.nodes])
+            end
+
+            # The loads: 12 squares and 2 nodes. On the face y = 2, the traction z gives 1/2 on each
+            # lower square and 3/2 on each upper one.
+            is_load = .!is_support
+            @test count(is_load .& .!is_point) == 12 * faces_per_square
+            @test count(is_load .& is_point) == 2
+            @test all(k -> force[:, k] == [0, 0, -1], findall(is_load .& is_point))
+            @test vec(sum(force; dims = 2)) ≈ [0, 8, -3]
+            height(k) = sum(g.nodes[n].x[3] for n in cells[k]) / length(cells[k])
+            is_lower = [is_load[k] && height(k) < 1 && force[2, k] > 0 for k in eachindex(cells)]
+            @test sum(force[2, is_lower]) ≈ 4 * 1 / 2
+
+            # The files that are written during the run hold the same problem
+            @test read(joinpath(folder, "iter_0002_boundary.vtu")) == read(file)
+        end
+
+        # A support with a displacement other than 0 gives no second file, and an older file with
+        # this name is removed
+        folder = mktempdir()
+        problem = redirect_stdout(devnull) do
+            support = ConstraintHandler(dh)
+            add!(support, Dirichlet(:u, fixed_nodes, (x, t) -> 0.5, 1))
+            close!(support)
+            update!(support, 0.0)
+            ProblemData([], [support], 1.0, 0.3, 1.5, zeros(3), Int[], Int[])
+        end
+        file = joinpath(folder, "final_boundary")
+        write("$file.vtu", "older file")
+        redirect_stdout(devnull) do
+            EasySIMP.PostProcessing.export_problem_boundary(problem, grid, dh, file)
+        end
+        @test !isfile("$file.vtu")
+
+        # The name of the second file does not depend on the ending of the given name
+        boundary_file_name = EasySIMP.PostProcessing.boundary_file_name
+        @test boundary_file_name("final") == boundary_file_name("final.vtu") == "final_boundary"
+
+        # Wrong solid nodes: outside of the mesh, and without solid elements
+        check_solid_nodes = EasySIMP.Optimization.check_solid_nodes
+        for node in (0, getnnodes(grid) + 1)
+            @test_throws "the mesh has the nodes 1 to" check_solid_nodes([node], [1], grid)
+        end
+        @test_throws "needs solid_elements" check_solid_nodes([1], Int[], grid)
     end
 
     @testset "Body force on every cell" begin

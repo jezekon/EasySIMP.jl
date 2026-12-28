@@ -64,17 +64,29 @@ julia --project=. test/Examples/01_basic_cantilever.jl
 | `05_3D_2x1x1_4Legs.jl` | Beam clamped at four corners |
 | `06_3D_2x1x1_MBB.jl` | MBB beam with a symmetry plane |
 
+## Result files
+
+`export_results_vtu(results_data, "final")` writes two files:
+
+- `final.vtu`: the mesh, the densities and the solution. It also has Young's modulus, Poisson's ratio, the filter radius, the body force and the solid region.
+- `final_boundary.vtu`: the faces with a support or a load. The field `fixed` has the fixed components of the displacement, and `force` has the force on the face. A support or a load in a single node is a point.
+
+A shape optimization can start from these two files, without another definition of the problem. It needs each load on faces (`SurfaceTractionLoad`, not `PointLoad`) and the nodes of a solid region (`solid_nodes`, see below). The file has only the resultant on each face, so a traction that changes inside a face becomes uniform there.
+
 ## Solid elements
 
 ```julia
-bolt = select_elements(grid, x -> hypot(x[1], x[2]) <= 9.0)  # elements with the center in a cylinder
-results = simp_optimize(grid, dh, cellvalues, [load], [support], params; solid_elements = bolt)
+in_bolt(x) = hypot(x[1], x[2]) <= 9.0       # a cylinder
+results = simp_optimize(grid, dh, cellvalues, [load], [support], params;
+    solid_elements = select_elements(grid, in_bolt),        # elements with the center in the cylinder
+    solid_nodes = select_nodes(grid, in_bolt))              # only for the result files
 ```
 
 - The solid elements keep the density 1 during the whole run.
 - Their volume counts in `volume_fraction`, as in top88 ([Andreassen et al. 2011](https://doi.org/10.1007/s00158-010-0594-7)) and top99neo ([Ferrari & Sigmund 2020](https://arxiv.org/abs/2005.05436)). OptiStruct, in contrast, counts only the design elements.
 - The energy includes the strain energy of the solid elements.
 - Both filters use the solid elements in the averages of their neighbors, so the optimization tends to add material next to them.
+- `solid_nodes` does not change the optimization. A shape optimization keeps nodes and not elements, so it needs the nodes of the region in the result files.
 - For a void region, remove the elements from the mesh.
 
 ## Methods
