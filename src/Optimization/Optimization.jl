@@ -176,6 +176,8 @@ Results from SIMP topology optimization.
 - `converged`: Whether optimization converged
 - `energy_history`: Strain energy at each iteration
 - `volume_history`: Volume at each iteration
+- `problem`: The inputs of the run that the result files keep, see
+  `?EasySIMP.PostProcessing.ProblemData`
 """
 struct OptimizationResult
     densities::Vector{Float64}
@@ -187,6 +189,7 @@ struct OptimizationResult
     converged::Bool
     energy_history::Vector{Float64}
     volume_history::Vector{Float64}
+    problem::ProblemData
 end
 
 # =============================================================================
@@ -195,7 +198,7 @@ end
 
 """
     simp_optimize(grid, dh, cellvalues, loads, boundary_conditions, params, acceleration_data=nothing;
-                  solid_elements=Int[])
+                  solid_elements=Int[], solid_nodes=Int[])
 
 Run SIMP topology optimization with memory-optimized implementation. It minimizes the strain
 energy U = ½ uᵀ K u for the given volume fraction.
@@ -216,6 +219,10 @@ Otherwise the stiffness matrix is singular, and the run usually stops with a `Po
 - `solid_elements`: Numbers of the elements that keep the density 1 during the whole run,
   for example the surroundings of a bolt (see `select_elements`). Their volume counts in
   the volume fraction. Default: none
+- `solid_nodes`: Numbers of the nodes in the region of the solid elements (see `select_nodes`
+  with the condition of `select_elements`). They do not change the optimization. The result
+  files hold them, because a shape optimization keeps nodes and not elements. A node without a
+  solid element is left out. Default: none
 
 # Returns
 - `OptimizationResult` with the final design and the history, for example `results.densities`,
@@ -230,6 +237,7 @@ function simp_optimize(
     params::OptimizationParameters,
     acceleration_data = nothing;
     solid_elements = Int[],
+    solid_nodes = Int[],
 )
     print_info("Starting SIMP topology optimization")
 
@@ -243,6 +251,21 @@ function simp_optimize(
     check_filter_type(params.filter_type)
     solid_elements =
         check_solid_elements(solid_elements, element_volumes, params.volume_fraction)
+    solid_nodes = check_solid_nodes(solid_nodes, solid_elements, grid)
+
+    # The inputs of the run for the result files
+    body_force = acceleration_data === nothing ? zeros(3) :
+        Float64.(collect(acceleration_data[1]) .* acceleration_data[2])
+    problem = ProblemData(
+        collect(loads),
+        collect(boundary_conditions),
+        params.E0,
+        params.ν,
+        params.filter_radius * estimate_element_size(grid),
+        body_force,
+        solid_elements,
+        solid_nodes,
+    )
 
     # Initialize logger
     logger = nothing
@@ -506,6 +529,7 @@ function simp_optimize(
                         iteration,
                         energy_history,
                         volume_history,
+                        problem,
                     )
                 end
             end
@@ -527,6 +551,7 @@ function simp_optimize(
                     iteration,
                     energy_history,
                     volume_history,
+                    problem,
                 )
             end
         end
@@ -604,6 +629,7 @@ function simp_optimize(
         converged,
         energy_history,
         volume_history,
+        problem,
     )
 end
 
@@ -698,6 +724,55 @@ function check_solid_elements(solid_elements, element_volumes, volume_fraction)
 end
 
 """
+    check_solid_nodes(solid_nodes, solid_elements, grid) -> Vector{Int}
+
+Check the nodes in the region of the solid elements.
+1. Each number is kept once, in increasing order.
+2. A number that is not in the mesh gives an error, and so do nodes without any solid element.
+3. Only the nodes of the solid elements are kept. SIMP keeps an element solid when its center
+   lies in the region, so the region can have nodes of other elements only.
+4. Solid elements without solid nodes give a message, because a shape optimization cannot read
+   the result files of such a run.
+
+# Arguments
+- `solid_nodes`: Node numbers, for example from `select_nodes`
+- `solid_elements`: Checked numbers of the solid elements, see `check_solid_elements`
+- `grid`: Computational mesh
+
+# Returns
+- Checked numbers, empty without solid nodes
+"""
+function check_solid_nodes(solid_nodes, solid_elements, grid::Grid)
+    # 1. Each number once, in increasing order
+    checked_nodes = sort!(unique(Int.(collect(solid_nodes))))
+
+    # 2. Only nodes of the mesh, and only next to solid elements
+    n_nodes = getnnodes(grid)
+    if !isempty(checked_nodes)
+        if first(checked_nodes) < 1 || last(checked_nodes) > n_nodes
+            error(
+                "solid_nodes has the numbers $(first(checked_nodes)) to " *
+                "$(last(checked_nodes)), but the mesh has the nodes 1 to $n_nodes",
+            )
+        end
+        isempty(solid_elements) && error("solid_nodes needs solid_elements, but there are none")
+    end
+
+    # 3. The nodes of the solid elements
+    nodes_of_elements = Set(n for e in solid_elements for n in getcells(grid, e).nodes)
+    filter!(in(nodes_of_elements), checked_nodes)
+
+    # 4. Solid elements without solid nodes
+    if !isempty(solid_elements) && isempty(checked_nodes)
+        print_info(
+            "solid_elements has no solid_nodes. The result files are complete for a shape " *
+            "optimization only with solid_nodes.",
+        )
+    end
+    return checked_nodes
+end
+
+"""
     solve_equilibrium!(u, K, f, dh, cellvalues, material_model, physical_densities, cache,
                        ke_buffer, fe_buffer, f_loads, boundary_conditions, acceleration_data)
 
@@ -768,10 +843,10 @@ end
 """
     export_intermediate_result(filename, grid, dh, cellvalues, material_model,
                                physical_densities, u, energy, volume, iteration,
-                               energy_history, volume_history)
+                               energy_history, volume_history, problem)
 
 Export the current state of the optimization (tolerance checkpoint or periodic export)
-to a VTU file.
+to the two VTU files of `export_results_vtu`.
 """
 function export_intermediate_result(
     filename,
@@ -786,6 +861,7 @@ function export_intermediate_result(
     iteration,
     energy_history,
     volume_history,
+    problem,
 )
     stress_field, _, _ =
         calculate_stresses_simp(u, dh, cellvalues, material_model, physical_densities)
@@ -799,6 +875,7 @@ function export_intermediate_result(
         false,
         copy(energy_history),
         copy(volume_history),
+        problem,
     )
     results_data = create_results_data(grid, dh, cellvalues, intermediate_result)
     export_results_vtu(results_data, filename)

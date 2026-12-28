@@ -3,11 +3,14 @@ module PostProcessing
 using Ferrite
 using WriteVTK
 using ..FiniteElementAnalysis
+using ..FiniteElementAnalysis: create_facet_values, find_boundary_facets
 using ..Utils
 
 export export_results_vtu, ResultsData, create_results_data, export_boundary_conditions
+export ProblemData
 
 include("ExportBoundaryConditions.jl")
+include("ExportProblem.jl")
 
 """
     ResultsData
@@ -28,7 +31,17 @@ struct ResultsData
     converged::Bool
     energy_history::Vector{Float64}
     volume_history::Vector{Float64}
+    problem::Union{ProblemData,Nothing}     # the inputs of the run, or nothing when they are not known
 end
+
+# Results without the inputs of the run
+ResultsData(
+    grid, dh, cellvalues, densities, displacements, von_mises_stress, stress_tensors, energy,
+    volume_fraction, iterations, converged, energy_history, volume_history,
+) = ResultsData(
+    grid, dh, cellvalues, densities, displacements, von_mises_stress, stress_tensors, energy,
+    volume_fraction, iterations, converged, energy_history, volume_history, nothing,
+)
 
 """
     create_results_data(grid, dh, cellvalues, opt_result)
@@ -53,18 +66,59 @@ function create_results_data(grid::Grid, dh::DofHandler, cellvalues, opt_result)
         opt_result.converged,
         opt_result.energy_history,
         opt_result.volume_history,
+        opt_result.problem,
     )
 end
 
 """
     export_results_vtu(results_data, filename_base)
 
-Export optimization results to VTU file for ParaView visualization.
+Export optimization results to VTU files for ParaView visualization.
+1. `<filename_base>.vtu` holds the mesh, the densities and the solution. It also holds the
+   material, the filter radius, the body force and the solid region (`export_main_results`).
+2. `<filename_base>_boundary.vtu` holds the supports and the loads (`export_problem_boundary`).
+
+Results without the inputs of the run (`problem` is `nothing`) give only the first file, without
+the data of the problem.
+
+# Arguments
+- `results_data`: ResultsData, see `create_results_data`
+- `filename_base`: Name of the files, without the ending
 """
 function export_results_vtu(results_data::ResultsData, filename_base::String)
     print_info("Exporting results to VTU format...")
+
+    # 1. The densities and the solution
     export_main_results(results_data, filename_base)
+
+    # 2. The supports and the loads
+    (; problem, grid, dh) = results_data
+    problem === nothing ||
+        export_problem_boundary(problem, grid, dh, boundary_file_name(filename_base))
     print_success("VTU export completed: $(filename_base).vtu")
+end
+
+"""
+    mesh_points(grid) -> Matrix{Float64}
+
+Coordinates of the nodes for a VTU file, one column with three values for each node.
+
+# Arguments
+- `grid`: Computational mesh
+
+# Returns
+- `Matrix{Float64}`: 3 × number of nodes
+"""
+function mesh_points(grid::Grid)
+    # A mesh in the plane gets zeros in the other directions
+    points = zeros(3, getnnodes(grid))
+    for (i, node) in enumerate(getnodes(grid))
+        coord = node.x
+        points[1, i] = coord[1]
+        points[2, i] = length(coord) >= 2 ? coord[2] : 0.0
+        points[3, i] = length(coord) >= 3 ? coord[3] : 0.0
+    end
+    return points
 end
 
 """
@@ -74,17 +128,9 @@ Export main optimization results to VTU file.
 """
 function export_main_results(results_data::ResultsData, filename::String)
     grid = results_data.grid
-    dh = results_data.dh
+    problem = results_data.problem
 
-    n_nodes = getnnodes(grid)
-    points = zeros(3, n_nodes)
-    for (i, node) in enumerate(getnodes(grid))
-        coord = node.x
-        points[1, i] = coord[1]
-        points[2, i] = length(coord) >= 2 ? coord[2] : 0.0
-        points[3, i] = length(coord) >= 3 ? coord[3] : 0.0
-    end
-
+    points = mesh_points(grid)
     cells = create_vtk_cells(grid)
 
     vtk_grid(filename, points, cells) do vtk
@@ -105,6 +151,19 @@ function export_main_results(results_data::ResultsData, filename::String)
         vtk["volume_fraction", VTKFieldData()] = results_data.volume_fraction
         vtk["iterations", VTKFieldData()] = results_data.iterations
         vtk["converged", VTKFieldData()] = results_data.converged ? 1 : 0
+
+        # The inputs of the run. The solid elements and nodes have the value 1, the others 0.
+        if problem !== nothing
+            solid_element, solid_node = zeros(Int, getncells(grid)), zeros(Int, getnnodes(grid))
+            solid_element[problem.solid_elements] .= 1
+            solid_node[problem.solid_nodes] .= 1
+            vtk["solid_element", VTKCellData()] = solid_element
+            vtk["solid_node", VTKPointData()] = solid_node
+            vtk["youngs_modulus", VTKFieldData()] = problem.youngs_modulus
+            vtk["poissons_ratio", VTKFieldData()] = problem.poissons_ratio
+            vtk["filter_radius", VTKFieldData()] = problem.filter_radius
+            vtk["body_force", VTKFieldData()] = problem.body_force
+        end
     end
 end
 
