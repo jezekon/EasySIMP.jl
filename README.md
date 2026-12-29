@@ -63,6 +63,7 @@ julia --project=. test/Examples/01_basic_cantilever.jl
 | `04_gripper_complex.jl` | Gripper from an imported mesh: several loads, a symmetry plane, and acceleration |
 | `05_3D_2x1x1_4Legs.jl` | Beam clamped at four corners |
 | `06_3D_2x1x1_MBB.jl` | MBB beam with a symmetry plane |
+| `09_ge_bracket.jl` | Bracket of a jet engine from an imported mesh, with solid elements around the bolts. The MIT license does not cover this mesh, see [`data/README.md`](data/README.md). |
 
 ## Result files
 
@@ -88,6 +89,11 @@ results = simp_optimize(grid, dh, cellvalues, [load], [support], params;
 - Both filters use the solid elements in the averages of their neighbors, so the optimization tends to add material next to them.
 - `solid_nodes` does not change the optimization. A shape optimization keeps nodes and not elements, so it needs the nodes of the region in the result files.
 - For a void region, remove the elements from the mesh.
+
+<p align="center">
+  <img src="doc/09_ge_bracket.png" width="80%" alt="Bracket with solid elements around the bolts" />
+</p>
+<p align="center"><sub>Bracket with solid elements around the bolts (<code>09_ge_bracket.jl</code>). Gray: elements with the density 0.5 or more. Orange: solid elements. Blue: supports. Red: loads.</sub></p>
 
 ## Methods
 
