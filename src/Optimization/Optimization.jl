@@ -213,7 +213,8 @@ Run SIMP topology optimization with memory-optimized implementation. It minimize
 energy U = ½ uᵀ K u for the given volume fraction.
 
 The supports must prevent every rigid body motion of the mesh (3 translations and 3 rotations).
-Otherwise the stiffness matrix is singular, and the run usually stops with a `PosDefException`.
+Otherwise the stiffness matrix is singular. The run then usually stops with a `PosDefException`, or
+it gives a warning about the residual. The displacements of such a run are wrong.
 
 # Arguments
 - `grid`: Ferrite Grid object
@@ -464,7 +465,6 @@ function simp_optimize(
             element_volumes,
             params.adaptive_move ? move_limits : params.move_limit,
             params.damping;
-            filter_cache = filter_cache,
             use_density_filter = use_density_filter,
             solid_elements = solid_elements,
         )
@@ -794,6 +794,7 @@ end
 Finite element analysis of one design: assemble K for the physical densities, set f to
 the body force (if `acceleration_data` is given) plus the load vector `f_loads`, apply
 the boundary conditions and solve K u = f by `linear_solver`. `u`, `K` and `f` are overwritten.
+A solution with a large residual gives a warning, see `check_residual!`.
 
 # Returns
 - Energy 0.5 * uᵀ K u
@@ -850,10 +851,12 @@ function solve_equilibrium!(
         apply!(K, f, bc)
     end
 
-    # Solve K u = f
+    # Solve K u = f and check the residual
     solve_linear_system!(u, K, f, linear_solver)
+    K_u = K * u
+    check_residual!(linear_solver, K_u, f)
 
-    return 0.5 * dot(u, K * u)
+    return 0.5 * dot(u, K_u)
 end
 
 """

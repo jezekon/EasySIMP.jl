@@ -800,7 +800,6 @@ end
             volumes,
             0.2,
             0.5;
-            filter_cache = cache,
             use_density_filter = true,
             solid_elements = solid_block,
         )
@@ -896,6 +895,53 @@ end
             @test metis.iterations == default.iterations
             @test maximum(abs, metis.densities .- default.densities) < 1e-6
             @test isapprox(metis.energy_history, default.energy_history; rtol = 1e-8)
+        end
+    end
+
+    @testset "Residual of the solution" begin
+        # With u multiplied by 1 + s, the residual f − K u is −s f, so its relative value is s
+        # exactly. A value above the limit 1e-6 gives one warning per run. NaN gives it too, and
+        # a zero load has the residual 0.
+        solver = EasySIMP.Optimization.LinearSolver(:cholesky)
+        check(K_u, f) = EasySIMP.Optimization.check_residual!(solver, K_u, f)
+        f = [3.0, 0.0, -4.0]
+        @test check(f, f) == 0.0
+        @test isapprox(check(f .* (1 + 1e-7), f), 1e-7; rtol = 1e-6)
+        @test check(zeros(3), zeros(3)) == 0.0
+        @test !solver.has_warned
+        residual = @test_logs (:warn, r"rigid body motion") check(f .* 1.01, f)
+        @test isapprox(residual, 0.01; rtol = 1e-10)
+        @test_logs min_level = Base.CoreLogging.Warn check(f .* 1.01, f)
+        solver = EasySIMP.Optimization.LinearSolver(:cholesky)
+        @test_logs (:warn, r"rigid body motion") check(fill(NaN, 3), f)
+    end
+
+    @testset "Volume with the density filter" begin
+        # The bisection computes the volume of the filtered densities by a scalar product. The
+        # filter itself has to give the same volume, so the volume of the filtered result is the
+        # target within the tolerance of the bisection, 1e-9 of the total volume. The elements
+        # of the two meshes have different volumes and some of them are solid, so the filter
+        # does not keep the volume of the design densities.
+        for shape in (Hexahedron, Tetrahedron)
+            grid = generate_grid(shape, (8, 4, 4))
+            transform_coordinates!(grid, x -> Vec(x[1] + 0.3 * x[1]^2, x[2], x[3] * (1.5 + x[1])))
+            volumes = calculate_element_volumes(grid, create_volume_quadrature(grid))
+            total, n_elements = sum(volumes), getncells(grid)
+            cache = redirect_stdout(() -> create_filter_cache(grid, 2.0, volumes), devnull)
+            solid = collect(1:9:n_elements)
+            to_design(values) = apply_density_filter_chain_rule_cached!(
+                zeros(n_elements), cache, values; solid_elements = solid)
+
+            start = fill(0.4, n_elements)
+            start[solid] .= 1.0
+            sensitivities = to_design([-(1.5 + sin(1.7 * i)) * volumes[i] for i = 1:n_elements])
+            updated, _ = optimality_criteria_update(
+                start, sensitivities, to_design(volumes ./ total), 0.4, total, volumes, 0.2, 0.5;
+                use_density_filter = true, solid_elements = solid)
+            physical = apply_density_filter_cached!(
+                zeros(n_elements), cache, updated; solid_elements = solid)
+            @test abs(dot(physical, volumes) - 0.4 * total) < 1.01e-9 * total
+            @test abs(dot(updated, volumes) - 0.4 * total) > 1e-4 * total
         end
     end
 
