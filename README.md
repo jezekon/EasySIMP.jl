@@ -117,6 +117,8 @@ The results agree up to round-off error, because the order changes only the time
 
 The table has the time of one factorization with one BLAS thread on an Apple M3 Pro, and the memory of the factor.
 
+After each solution, the package computes the residual ‖f − K u‖ / ‖f‖. A value above 1e-6 gives a warning, because the displacements are then not accurate. The usual reason is a missing support.
+
 ## Methods
 
 The optimization loop follows the 99 line code of [Sigmund (2001)](https://doi.org/10.1007/s001580050176) and top88 of [Andreassen et al. (2011)](https://doi.org/10.1007/s00158-010-0594-7). The other parts come from these papers:

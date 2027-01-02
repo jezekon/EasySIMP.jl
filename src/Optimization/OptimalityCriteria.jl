@@ -39,8 +39,8 @@ end
 """
     optimality_criteria_update(densities, sensitivities, volume_sensitivities,
                               target_volume_fraction, total_volume, element_volumes,
-                              move_limit, damping; filter_cache=nothing,
-                              use_density_filter=false, solid_elements=Int[])
+                              move_limit, damping; use_density_filter=false,
+                              solid_elements=Int[])
 
 Update design variables using the Optimality Criteria method.
 
@@ -55,6 +55,8 @@ Update design variables using the Optimality Criteria method.
 - `move_limit`: Maximum change in density per iteration (default: 0.2), a number or one
   value per element
 - `damping`: Damping coefficient (default: 0.5)
+- `use_density_filter`: Whether the densities are filtered by the density filter. The target
+  volume then belongs to the filtered densities (default: false)
 - `solid_elements`: Numbers of the elements that keep the density 1 (default: none). Their
   volume counts in the target volume
 
@@ -67,6 +69,10 @@ x_new = max(x_min, max(x - move, min(1, min(x + move, x * sqrt(-dc/λ)))))
 
 where λ is found by bisection to satisfy the volume constraint. The bisection stops when the
 error of the volume is less than 1e-9 of the total volume.
+
+With the density filter, the volume of the filtered densities is a linear function of the design
+densities, and `volume_sensitivities` are its derivatives. One scalar product therefore gives the
+volume in each step of the bisection, without the filter.
 """
 function optimality_criteria_update(
     densities::Vector{Float64},
@@ -77,7 +83,6 @@ function optimality_criteria_update(
     element_volumes::Vector{Float64},
     move_limit::Union{Float64,AbstractVector{Float64}} = 0.2,
     damping::Float64 = 0.5;
-    filter_cache::Union{FilterCache, Nothing} = nothing,
     use_density_filter::Bool = false,
     solid_elements::Vector{Int} = Int[],
 )
@@ -110,7 +115,17 @@ function optimality_criteria_update(
     max_iter = 400
 
     new_densities = copy(densities)
-    filtered_new_densities = use_density_filter ? zeros(n_elements) : new_densities
+
+    # Volume of the physical densities = volume_weights · design densities + constant_volume.
+    # With the density filter, the derivatives leave out the solid elements, whose physical
+    # density is always 1. Their volume is the constant part.
+    if use_density_filter
+        volume_weights = total_volume .* volume_sensitivities
+        constant_volume = sum(element_volumes[solid_elements])
+    else
+        volume_weights = element_volumes
+        constant_volume = 0.0
+    end
 
     λ_mid = NaN
     for iter = 1:max_iter
@@ -137,18 +152,8 @@ function optimality_criteria_update(
         # Sect. 5.3). Their value from the formula is not used.
         new_densities[solid_elements] .= 1.0
 
-        # Apply density filter before volume check (physical densities for constraint)
-        if use_density_filter
-            apply_density_filter_cached!(
-                filtered_new_densities,
-                filter_cache,
-                new_densities;
-                solid_elements = solid_elements,
-            )
-        end
-
         # Check volume constraint on physical densities
-        current_volume = dot(filtered_new_densities, element_volumes)
+        current_volume = dot(new_densities, volume_weights) + constant_volume
         volume_error = current_volume - target_volume
 
         if abs(volume_error) < tolerance
