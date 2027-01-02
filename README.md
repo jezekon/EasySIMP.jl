@@ -16,6 +16,7 @@
 - **Loads**: point loads, surface traction, and body forces from acceleration
 - **Supports**: clamped or sliding
 - **Filters**: sensitivity filter or density filter
+- **Solvers**: sparse Cholesky factorization with the order of the unknowns from AMD or from METIS
 - **Solid regions**: elements that keep the density 1, for example around a bolt
 - **ParaView output**: density, displacement, and stress in VTU files, also during the run
 
@@ -95,12 +96,34 @@ results = simp_optimize(grid, dh, cellvalues, [load], [support], params;
 </p>
 <p align="center"><sub>Bracket with solid elements around the bolts (<code>09_ge_bracket.jl</code>). Gray: elements with the density 0.5 or more. Orange: solid elements. Blue: supports. Red: loads.</sub></p>
 
+## Solver
+
+```julia
+params = OptimizationParameters(solver = :cholesky_metis)
+```
+
+On a fine mesh, most of the time goes into the solution of K u = f. The keyword `solver` selects how the package solves it:
+
+- `:cholesky` (default): sparse Cholesky factorization of CHOLMOD. The order of the unknowns comes from AMD and is found in every iteration.
+- `:cholesky_metis`: the same factorization, but CHOLMOD also tries the order of METIS and takes the better one. The order is found once and kept for the whole run.
+
+The results agree up to round-off error, because the order changes only the time and the memory. Use `:cholesky_metis` on fine 3D meshes.
+
+| Mesh | Unknowns | `:cholesky` | `:cholesky_metis` |
+|------|----------|-------------|-------------------|
+| Gripper (`04_gripper_complex.jl`), 16,490 hexahedra | 61,626 | 2.9 s, 0.42 GB | 0.8 s, 0.23 GB |
+| Bracket (`09_ge_bracket.jl`), 83,887 tetrahedra | 54,900 | 1.2 s, 0.25 GB | 0.6 s, 0.18 GB |
+| Box of 60 × 30 × 30 hexahedra | 175,863 | 41 s, 2.8 GB | 11 s, 1.5 GB |
+
+The table has the time of one factorization with one BLAS thread on an Apple M3 Pro, and the memory of the factor.
+
 ## Methods
 
 The optimization loop follows the 99 line code of [Sigmund (2001)](https://doi.org/10.1007/s001580050176) and top88 of [Andreassen et al. (2011)](https://doi.org/10.1007/s00158-010-0594-7). The other parts come from these papers:
 
 - Density filter: [Bruns & Tortorelli (2001)](https://doi.org/10.1016/S0045-7825%2800%2900278-4), [Bourdin (2001)](https://doi.org/10.1002/nme.116)
 - Lower bound of the density in the sensitivity filter: [Sigmund (2007)](https://doi.org/10.1007/s00158-006-0087-x)
+- Solver: CHOLMOD of [Chen et al. (2008)](https://doi.org/10.1145/1391989.1391995), with the order of METIS of [Karypis & Kumar (1998)](https://doi.org/10.1137/S1064827595287997)
 - Solid elements: [Andreassen et al. (2011)](https://doi.org/10.1007/s00158-010-0594-7), Section 5.3
 - Linear stiffness at low densities for body forces (`rho_lin`): [Bruyneel & Duysinx (2005)](https://doi.org/10.1007/s00158-004-0484-y)
 - Move limit of each element (`adaptive_move`), adapted like the asymptotes of MMA: [Svanberg (1987)](https://doi.org/10.1002/nme.1620240207)

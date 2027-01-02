@@ -4,6 +4,7 @@ using Ferrite
 using WriteVTK
 import ReadVTK
 using LinearAlgebra
+using SparseArrays
 using EasySIMP
 using EasySIMP.MeshImport
 using EasySIMP.FiniteElementAnalysis
@@ -840,6 +841,75 @@ end
         @test_throws ErrorException run_beam(:desnity)
         @test_throws ErrorException EasySIMP.Optimization.check_filter_type(:none)
         @test EasySIMP.Optimization.check_filter_type(:density) === nothing
+    end
+
+    @testset "Solver with the order of METIS" begin
+        # The order of the unknowns does not change the solution, so the displacements of the two
+        # solvers agree up to round-off error. The box has 3456 elements. This is enough for
+        # CHOLMOD to try METIS, and its factor has fewer entries than the one with AMD. Without
+        # METIS, the two numbers of entries are equal. The second design has other densities and
+        # uses the order of the first one. Its solution is correct only when the factor is
+        # computed again from the new matrix.
+        box = generate_grid(Hexahedron, (24, 12, 12), Vec((0.0, 0.0, 0.0)), Vec((24.0, 12.0, 12.0)))
+        box_dh, box_cellvalues = setup_problem(box)
+        box_support = redirect_stdout(devnull) do
+            create_constraint_handler(box_dh, select_nodes(box, x -> x[1] < 1e-6))
+        end
+        box_material = create_simp_material_model(1.0, 0.3, 1e-9, 3.0)
+        K, f = allocate_matrix(box_dh), zeros(ndofs(box_dh))
+        metis = EasySIMP.Optimization.LinearSolver(:cholesky_metis)
+        default = EasySIMP.Optimization.LinearSolver(:cholesky)
+        for shift in (0, 3)
+            # Solid and void elements in a regular pattern, loaded by their weight
+            densities = [(e + shift) % 7 < 3 ? 1e-3 : 1.0 for e = 1:getncells(box)]
+            fill!(K.nzval, 0.0)
+            fill!(f, 0.0)
+            assemble_stiffness_matrix_simp!(K, f, box_dh, box_cellvalues, box_material, densities)
+            f[2:3:end] .-= 1.0
+            apply!(K, f, box_support)
+
+            with_metis = EasySIMP.Optimization.solve_linear_system!(zero(f), K, f, metis)
+            with_amd = EasySIMP.Optimization.solve_linear_system!(zero(f), K, f, default)
+            @test isapprox(with_metis, with_amd; rtol = 1e-8)
+            @test norm(K * with_metis - f) < 1e-8 * norm(f)
+        end
+        @test nnz(metis.factor) < 0.9 * nnz(cholesky(Symmetric(K, :L)))
+        @test default.factor === nothing
+    end
+
+    @testset "Optimization with the two solvers" begin
+        # The solvers give the same displacements up to round-off error, so the whole run is the
+        # same: the number of iterations, the densities and the energies.
+        for filter_type in (:sensitivity, :density)
+            run_with(solver) = optimize_beam(
+                (12, 4, 2),
+                1.0,
+                1,
+                [0.0, -1.0, 0.0];
+                volume_fraction = 0.4,
+                max_iterations = 30,
+                filter_type = filter_type,
+                solver = solver,
+            )
+            default = run_with(:cholesky)
+            metis = run_with(:cholesky_metis)
+            @test metis.iterations == default.iterations
+            @test maximum(abs, metis.densities .- default.densities) < 1e-6
+            @test isapprox(metis.energy_history, default.energy_history; rtol = 1e-8)
+        end
+    end
+
+    @testset "Solver with a typo" begin
+        # Only two names are solvers. Any other name stops the run before the first iteration.
+        @test OptimizationParameters().solver == :cholesky
+        @test_throws ErrorException optimize_beam(
+            (4, 2, 2),
+            1.0,
+            1,
+            [0.0, -1.0, 0.0];
+            solver = :cholesky_mets,
+        )
+        @test EasySIMP.Optimization.check_solver(:cholesky_metis) === nothing
     end
 
     @testset "Supports of the examples 02 and 03" begin

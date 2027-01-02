@@ -22,6 +22,7 @@ include("DensityFilter.jl")
 include("OptimalityCriteria.jl")
 include("SensitivityAnalysis.jl")
 include("OptimizationLogger.jl")
+include("LinearSolver.jl")
 
 # =============================================================================
 # OPTIMIZATION PARAMETERS
@@ -67,6 +68,11 @@ Computation:
 - `use_cache` (true): Store the stiffness matrix of every element for the whole run. The assembly
   of the stiffness matrix then only scales the stored matrices. The sensitivity analysis does not
   use them
+- `solver` (:cholesky): Solver of K u = f in every iteration, `:cholesky` or `:cholesky_metis`.
+  Both are the sparse Cholesky factorization of CHOLMOD, and their results agree up to round-off
+  error. `:cholesky` orders the unknowns by AMD. With `:cholesky_metis`, CHOLMOD also tries the
+  order of METIS, takes the better one and keeps it for the whole run. This saves time and memory
+  on fine meshes
 
 Files written during the run:
 - `export_path` (""): Directory for the files. It gets `optimization_progress.csv` with one line
@@ -101,6 +107,7 @@ mutable struct OptimizationParameters
 
     # Performance
     use_cache::Bool
+    solver::Symbol  # :cholesky or :cholesky_metis
 
     # Intermediate export settings
     export_interval::Int
@@ -126,6 +133,7 @@ mutable struct OptimizationParameters
         damping = 0.5,
         adaptive_move = false,
         use_cache = true,
+        solver = :cholesky,
         export_interval = 0,
         export_path = "",
         task_name = "SIMP_Optimization",
@@ -147,6 +155,7 @@ mutable struct OptimizationParameters
             damping,
             adaptive_move,
             use_cache,
+            solver,
             export_interval,
             export_path,
             task_name,
@@ -246,9 +255,10 @@ function simp_optimize(
     element_volumes = calculate_element_volumes(grid, volume_cellvalues)
     total_volume = sum(element_volumes)
 
-    # Check the filter type and the solid elements. The logger below overwrites the progress file
-    # of an earlier run, so a wrong input gives its error before that.
+    # Check the filter type, the solver and the solid elements. The logger below overwrites the
+    # progress file of an earlier run, so a wrong input gives its error before that.
     check_filter_type(params.filter_type)
+    linear_solver = LinearSolver(params.solver)
     solid_elements =
         check_solid_elements(solid_elements, element_volumes, params.volume_fraction)
     solid_nodes = check_solid_nodes(solid_nodes, solid_elements, grid)
@@ -398,7 +408,8 @@ function simp_optimize(
             fe_buffer,
             f_loads,
             boundary_conditions,
-            acceleration_data,
+            acceleration_data;
+            linear_solver = linear_solver,
         )
 
         # Calculate volume
@@ -598,7 +609,8 @@ function simp_optimize(
         fe_buffer,
         f_loads,
         boundary_conditions,
-        acceleration_data,
+        acceleration_data;
+        linear_solver = linear_solver,
     )
     final_volume = dot(final_physical_densities, element_volumes)
 
@@ -776,11 +788,12 @@ end
 
 """
     solve_equilibrium!(u, K, f, dh, cellvalues, material_model, physical_densities, cache,
-                       ke_buffer, fe_buffer, f_loads, boundary_conditions, acceleration_data)
+                       ke_buffer, fe_buffer, f_loads, boundary_conditions, acceleration_data;
+                       linear_solver=LinearSolver(:cholesky))
 
 Finite element analysis of one design: assemble K for the physical densities, set f to
 the body force (if `acceleration_data` is given) plus the load vector `f_loads`, apply
-the boundary conditions and solve K u = f. `u`, `K` and `f` are overwritten.
+the boundary conditions and solve K u = f by `linear_solver`. `u`, `K` and `f` are overwritten.
 
 # Returns
 - Energy 0.5 * uᵀ K u
@@ -798,7 +811,8 @@ function solve_equilibrium!(
     fe_buffer,
     f_loads,
     boundary_conditions,
-    acceleration_data,
+    acceleration_data;
+    linear_solver = LinearSolver(:cholesky),
 )
     # Reset matrices (NO reallocation - just zero out values)
     fill!(K.nzval, 0.0)
@@ -836,8 +850,8 @@ function solve_equilibrium!(
         apply!(K, f, bc)
     end
 
-    # Solve using Symmetric wrapper for CHOLMOD compatibility
-    u .= cholesky(Symmetric(K, :L)) \ f
+    # Solve K u = f
+    solve_linear_system!(u, K, f, linear_solver)
 
     return 0.5 * dot(u, K * u)
 end
